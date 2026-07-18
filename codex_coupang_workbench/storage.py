@@ -241,6 +241,8 @@ class WorkbenchStore:
                     duration_ms INTEGER NOT NULL DEFAULT 0,
                     timestamp_ms INTEGER NOT NULL DEFAULT 0,
                     sort_order INTEGER NOT NULL DEFAULT 0,
+                    source TEXT NOT NULL DEFAULT 'rednote',
+                    original_name TEXT NOT NULL DEFAULT '',
                     selected INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -294,6 +296,8 @@ class WorkbenchStore:
             self._ensure_column(conn, "jobs", "publish_child_container_ids", "TEXT NOT NULL DEFAULT '[]'")
             self._ensure_column(conn, "jobs", "publish_container_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "jobs", "publish_resume_stage", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "rednote_assets", "source", "TEXT NOT NULL DEFAULT 'rednote'")
+            self._ensure_column(conn, "rednote_assets", "original_name", "TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 """
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_publish_idempotency_key
@@ -619,16 +623,19 @@ class WorkbenchStore:
                 ).fetchone()
                 if foreign is not None:
                     raise ValueError("RedNote asset id already belongs to another job")
-            conn.execute("DELETE FROM rednote_assets WHERE job_id = ?", (job_id,))
+            conn.execute(
+                "DELETE FROM rednote_assets WHERE job_id = ? AND source = 'rednote'",
+                (job_id,),
+            )
             for asset in normalized:
                 conn.execute(
                     """
                     INSERT INTO rednote_assets (
                         id, job_id, note_id, canonical_url, asset_type, local_path,
                         mime_type, width, height, duration_ms, timestamp_ms,
-                        sort_order, selected, created_at, updated_at
+                        sort_order, source, original_name, selected, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'rednote', '', 0, ?, ?)
                     """,
                     (
                         asset["id"],
@@ -648,6 +655,10 @@ class WorkbenchStore:
                     ),
                 )
             conn.execute(
+                "UPDATE rednote_assets SET selected = 0, updated_at = ? WHERE job_id = ?",
+                (now, job_id),
+            )
+            conn.execute(
                 """
                 UPDATE jobs
                 SET rednote_note_id = ?, rednote_canonical_url = ?, media_mode = '',
@@ -657,6 +668,100 @@ class WorkbenchStore:
                 (batch_note_id, batch_canonical_url, now, job_id),
             )
         self.add_log(job_id, "INFO", "RedNote media assets replaced")
+        return self.list_rednote_assets(job_id)
+
+    def append_media_assets(
+        self,
+        job_id: str,
+        assets: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if not assets:
+            return self.list_rednote_assets(job_id)
+        normalized: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw in assets:
+            asset_id = str(raw.get("id") or uuid.uuid4()).strip()
+            if not asset_id or asset_id in seen:
+                raise ValueError("media asset id must be unique")
+            seen.add(asset_id)
+            source = str(raw.get("source") or "upload").strip().lower()
+            if source not in {"upload", "rednote"}:
+                raise ValueError("media asset source must be upload or rednote")
+            asset_type = str(raw.get("asset_type") or "").strip().lower()
+            if asset_type not in _REDNOTE_ASSET_TYPES:
+                raise ValueError("media asset_type must be video or frame")
+            local_path = str(raw.get("local_path") or "").strip()
+            if not local_path:
+                raise ValueError("media asset local_path is required")
+            metrics: dict[str, int] = {}
+            for field in _REDNOTE_ASSET_METRICS:
+                try:
+                    value = int(raw.get(field, 0) or 0)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"media asset {field} must be a non-negative integer") from exc
+                if value < 0:
+                    raise ValueError(f"media asset {field} must be a non-negative integer")
+                metrics[field] = value
+            normalized.append(
+                {
+                    "id": asset_id,
+                    "note_id": str(raw.get("note_id") or "").strip(),
+                    "canonical_url": str(raw.get("canonical_url") or "").strip(),
+                    "asset_type": asset_type,
+                    "local_path": local_path,
+                    "mime_type": str(raw.get("mime_type") or "").strip().lower(),
+                    "source": source,
+                    "original_name": str(raw.get("original_name") or "").strip()[:255],
+                    **metrics,
+                }
+            )
+
+        now = utc_now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            job_row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if job_row is None:
+                raise KeyError(job_id)
+            _raise_if_publish_payload_locked(job_row)
+            existing_ids = {
+                str(row["id"])
+                for row in conn.execute(
+                    "SELECT id FROM rednote_assets WHERE id IN ({})".format(
+                        ",".join("?" for _ in seen)
+                    ),
+                    tuple(seen),
+                ).fetchall()
+            }
+            if existing_ids:
+                raise ValueError("media asset id already exists")
+            row = conn.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM rednote_assets WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            next_order = int(row[0]) + 1
+            for offset, asset in enumerate(normalized):
+                conn.execute(
+                    """
+                    INSERT INTO rednote_assets (
+                        id, job_id, note_id, canonical_url, asset_type, local_path,
+                        mime_type, width, height, duration_ms, timestamp_ms,
+                        sort_order, source, original_name, selected, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    """,
+                    (
+                        asset["id"], job_id, asset["note_id"], asset["canonical_url"],
+                        asset["asset_type"], asset["local_path"], asset["mime_type"],
+                        asset["width"], asset["height"], asset["duration_ms"],
+                        asset["timestamp_ms"], next_order + offset, asset["source"],
+                        asset["original_name"], now, now,
+                    ),
+                )
+            conn.execute(
+                "UPDATE rednote_assets SET selected = 0, updated_at = ? WHERE job_id = ?",
+                (now, job_id),
+            )
+            conn.execute("UPDATE jobs SET media_mode = '', updated_at = ? WHERE id = ?", (now, job_id))
+        self.add_log(job_id, "INFO", "Media assets appended")
         return self.list_rednote_assets(job_id)
 
     def list_rednote_assets(self, job_id: str) -> list[dict[str, Any]]:
@@ -689,11 +794,11 @@ class WorkbenchStore:
             if len(clean_ids) != 1:
                 raise ValueError("video mode requires exactly one video")
         elif mode == "images":
-            if not 2 <= len(clean_ids) <= 5:
-                raise ValueError("images mode requires 2 to 5 frames")
+            if not 1 <= len(clean_ids) <= 5:
+                raise ValueError("images mode requires 1 to 5 frames")
         elif mode == "mixed":
-            if len(clean_ids) != 2:
-                raise ValueError("mixed mode requires one video and one frame")
+            if not 2 <= len(clean_ids) <= 5:
+                raise ValueError("mixed mode accepts up to 5 assets")
         else:
             raise ValueError("media_mode must be video, images, or mixed")
 
@@ -720,8 +825,11 @@ class WorkbenchStore:
                     raise ValueError("video mode accepts only one video asset")
                 if mode == "images" and asset_types != {"frame"}:
                     raise ValueError("images mode accepts only frame assets")
-                if mode == "mixed" and asset_types != {"video", "frame"}:
-                    raise ValueError("mixed mode requires one video asset and one frame asset")
+                if mode == "mixed":
+                    video_count = sum(row["asset_type"] == "video" for row in rows)
+                    frame_count = sum(row["asset_type"] == "frame" for row in rows)
+                    if video_count != 1 or not 1 <= frame_count <= 4:
+                        raise ValueError("mixed mode requires one video and 1 to 4 images")
 
             conn.execute(
                 "UPDATE rednote_assets SET selected = 0, updated_at = ? WHERE job_id = ?",
@@ -2516,11 +2624,11 @@ def _normalize_publish_lock(
         if len(selected_values) != 1:
             raise ValueError("video mode requires exactly one media item")
     elif clean_mode == "images":
-        if not 2 <= len(selected_values) <= 5:
-            raise ValueError("images mode requires 2 to 5 media items")
+        if not 1 <= len(selected_values) <= 5:
+            raise ValueError("images mode requires 1 to 5 media items")
     elif clean_mode == "mixed":
-        if len(selected_values) != 2:
-            raise ValueError("mixed mode requires one video and one image")
+        if not 2 <= len(selected_values) <= 5:
+            raise ValueError("mixed mode requires 2 to 5 media items")
     else:
         raise ValueError("publish media mode must be video, images, or mixed")
     return {

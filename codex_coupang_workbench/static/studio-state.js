@@ -13,6 +13,44 @@ export function redNoteSourceQuery(state) {
   return String(state?.selectedProduct?.product_name || state?.productKeyword || '').trim();
 }
 
+export function redNoteInputQuery(state) {
+  if (state?.rednoteSourceQueryManual === true) {
+    return String(state?.rednoteSourceQuery || '').trim();
+  }
+  return redNoteSourceQuery(state);
+}
+
+export function deriveMediaSelection(assets, assetIds) {
+  const assetsById = new Map((Array.isArray(assets) ? assets : []).map((asset) => [asset?.id, asset]));
+  const uniqueIds = [...new Set(Array.isArray(assetIds) ? assetIds : [])];
+  const selected = uniqueIds.map((id) => assetsById.get(id)).filter(Boolean);
+  if (selected.length !== uniqueIds.length) throw new Error('선택한 미디어를 찾을 수 없습니다.');
+  if (selected.length > 5) throw new Error('미디어는 최대 5개까지 선택할 수 있습니다.');
+  const videoCount = selected.filter((asset) => asset.asset_type === 'video').length;
+  const imageCount = selected.filter((asset) => asset.asset_type === 'frame').length;
+  if (videoCount > 1) throw new Error('영상은 1개만 선택할 수 있습니다.');
+  if (videoCount && imageCount > 4) throw new Error('영상과 함께 이미지는 최대 4장까지 선택할 수 있습니다.');
+  if (!videoCount && imageCount > 5) throw new Error('이미지는 최대 5장까지 선택할 수 있습니다.');
+  const mode = videoCount && imageCount ? 'mixed' : videoCount ? 'video' : imageCount ? 'images' : '';
+  return { mode, assetIds: uniqueIds };
+}
+
+export function reconcileMediaSelection(assets, currentAssetIds, incomingAssetIds) {
+  const availableIds = new Set((Array.isArray(assets) ? assets : []).map((asset) => asset?.id));
+  const currentIds = [...new Set(Array.isArray(currentAssetIds) ? currentAssetIds : [])]
+    .filter((id) => availableIds.has(id));
+  const incomingIds = [...new Set(Array.isArray(incomingAssetIds) ? incomingAssetIds : [])]
+    .filter((id) => availableIds.has(id));
+  const combinedIds = [...currentIds, ...incomingIds.filter((id) => !currentIds.includes(id))];
+
+  try {
+    return deriveMediaSelection(assets, combinedIds);
+  } catch {
+    if (currentIds.length) return deriveMediaSelection(assets, currentIds);
+    return deriveMediaSelection(assets, incomingIds);
+  }
+}
+
 export function sameProductDiscoveryUrls(product) {
   const productName = String(product?.productName || '').trim();
   const rawImageUrl = String(product?.imageUrl || '').trim();
@@ -48,6 +86,7 @@ function emptyState() {
     selectedVariantId: '',
     commentText: '',
     rednoteSourceQuery: '',
+    rednoteSourceQueryManual: false,
     rednoteQuery: '',
     rednoteQueryGeneration: 0,
     rednoteSearchId: '',
@@ -78,6 +117,7 @@ function serializableState(value) {
   if (Number.isInteger(value.rednoteQueryGeneration) && value.rednoteQueryGeneration >= 0) {
     clean.rednoteQueryGeneration = value.rednoteQueryGeneration;
   }
+  clean.rednoteSourceQueryManual = value.rednoteSourceQueryManual === true;
   if (value.selectedProduct === null || (typeof value.selectedProduct === 'object' && !Array.isArray(value.selectedProduct))) {
     clean.selectedProduct = value.selectedProduct;
   }
@@ -111,7 +151,7 @@ export function availableStudioSteps(state) {
   if (profileConnected && state.selectedProduct && state.jobId) available.add('rednote');
   if (profileConnected && (state.selectedRednoteResultId || state.assets.length)) available.add('media');
   if (profileConnected && state.selectedVariantId) available.add('copy');
-  if (profileConnected && state.preview) available.add('publish');
+  if (profileConnected && (state.selectedVariantId || state.preview)) available.add('publish');
   return available;
 }
 

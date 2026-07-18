@@ -349,7 +349,8 @@ def create_threads_api_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
             )
         child_ids = list(job.get("publish_child_container_ids") or [])
         child_media = (
-            [("VIDEO", "video_url", media_urls[0]), ("IMAGE", "image_url", media_urls[1])]
+            [("VIDEO", "video_url", media_urls[0])]
+            + [("IMAGE", "image_url", url) for url in media_urls[1:]]
             if mode == "mixed"
             else [("IMAGE", "image_url", url) for url in media_urls]
         )

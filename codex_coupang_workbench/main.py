@@ -8,7 +8,7 @@ from secrets import compare_digest
 import stat
 from threading import Lock
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -63,6 +63,7 @@ from .schemas import (
 from .storage import PublishPayloadLockedError, WorkbenchStore, utc_now
 from .threads import ThreadsApiClient, ThreadsApiError
 from .threads_bridge import ThreadsBridgeClient, ThreadsBridgeError
+from .thread_references import load_thread_references
 from .writer import generate_campaign, generate_draft, generate_threads_comment, generate_threads_post
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -85,6 +86,7 @@ THREAD_DRAFT_VARIANTS = PERSONAS
 REDNOTE_SIDECAR_URL_ENV = "REDNOTE_SIDECAR_URL"
 REDNOTE_SIDECAR_KEY_ENV = "REDNOTE_SIDECAR_KEY"
 REDNOTE_OUTPUT_ROOT_ENV = "REDNOTE_OUTPUT_ROOT"
+MAX_STUDIO_MEDIA_BYTES = 100 * 1024 * 1024
 _REDNOTE_OPAQUE_ID = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _REDNOTE_NOTE_ID = re.compile(r"^[0-9a-f]{24}$")
 _SAFE_SIDECAR_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
@@ -577,11 +579,7 @@ def _looks_like_jpeg(path: Path) -> bool:
 def public_rednote_asset(job_id: str, asset: dict[str, Any]) -> dict[str, Any]:
     asset_id = str(asset.get("id") or "")
     asset_type = str(asset.get("asset_type") or "")
-    media_url = (
-        f"/api/jobs/{job_id}/rednote-video"
-        if asset_type == "video"
-        else f"/api/jobs/{job_id}/rednote-assets/{asset_id}"
-    )
+    media_url = f"/api/jobs/{job_id}/rednote-assets/{asset_id}"
     return {
         "id": asset_id,
         "note_id": str(asset.get("note_id") or ""),
@@ -594,6 +592,8 @@ def public_rednote_asset(job_id: str, asset: dict[str, Any]) -> dict[str, Any]:
         "timestamp_ms": int(asset.get("timestamp_ms") or 0),
         "sort_order": int(asset.get("sort_order") or 0),
         "selected": bool(asset.get("selected")),
+        "source": str(asset.get("source") or "rednote"),
+        "original_name": str(asset.get("original_name") or ""),
         "url": media_url,
     }
 
@@ -1107,6 +1107,11 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
                 raise HTTPException(status_code=409, detail="Threads 계정을 선택해 주세요.")
             if not selected_assets or media_mode not in {"video", "images", "mixed"}:
                 raise HTTPException(status_code=409, detail="게시 미디어를 선택해 주세요.")
+            if media_mode == "mixed":
+                selected_assets = sorted(
+                    selected_assets,
+                    key=lambda asset: 0 if asset.get("asset_type") == "video" else 1,
+                )
             remote_profile = next(
                 (
                     profile
@@ -1302,6 +1307,11 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
         except (HTTPException, RedNoteSidecarError):
             rednote_status = "unavailable"
         return {"status": "ok", "rednote": rednote_status}
+
+    @app.get("/api/thread-references")
+    def get_thread_references() -> dict[str, Any]:
+        references = load_thread_references()
+        return {"count": len(references), "references": list(references)}
 
     @app.get("/api/settings")
     def get_settings(store: WorkbenchStore = Depends(get_store)) -> dict[str, str]:
@@ -1799,7 +1809,13 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
         return {
             "job_id": job_id,
             "note_id": job["rednote_note_id"],
-            "frame_count": len([asset for asset in persisted if asset["asset_type"] == "frame"]),
+            "frame_count": len(
+                [
+                    asset
+                    for asset in persisted
+                    if asset["asset_type"] == "frame" and asset.get("source") == "rednote"
+                ]
+            ),
             "assets": [public_rednote_asset(job_id, asset) for asset in persisted],
         }
 
@@ -1818,8 +1834,99 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
             "assets": [public_rednote_asset(job_id, asset) for asset in assets],
         }
 
+    @app.post("/api/jobs/{job_id}/media-uploads", status_code=201)
+    async def upload_job_media(
+        job_id: str,
+        request: Request,
+        store: WorkbenchStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        job = store.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        reject_locked_publish_mutation(job)
+        content_length = request.headers.get("content-length", "")
+        if content_length:
+            try:
+                if int(content_length) > MAX_STUDIO_MEDIA_BYTES:
+                    raise HTTPException(status_code=413, detail="미디어 파일은 100MB 이하만 업로드할 수 있습니다.")
+            except ValueError:
+                raise HTTPException(status_code=400, detail="파일 크기 정보가 올바르지 않습니다.") from None
+        raw_name = unquote(request.headers.get("x-media-filename", ""))
+        original_name = Path(raw_name.replace("\\", "/")).name
+        original_name = "".join(character for character in original_name if character.isprintable()).strip()[:255]
+        output_root = Path(
+            os.environ.get(REDNOTE_OUTPUT_ROOT_ENV, str(Path.home() / "Downloads" / "rednote"))
+        ).expanduser()
+        temporary_file: Path | None = None
+        media_file: Path | None = None
+        try:
+            output_root.mkdir(parents=True, exist_ok=True)
+            root = _strict_directory(output_root, "Media output root")
+            upload_dir = root / "uploads" / job_id
+            upload_dir.mkdir(parents=True, exist_ok=True)
+            upload_dir = _strict_directory(upload_dir, "Media upload directory")
+            temporary_file = upload_dir / f".{uuid4().hex}.part"
+            received = 0
+            with temporary_file.open("xb") as handle:
+                async for chunk in request.stream():
+                    received += len(chunk)
+                    if received > MAX_STUDIO_MEDIA_BYTES:
+                        raise HTTPException(status_code=413, detail="미디어 파일은 100MB 이하만 업로드할 수 있습니다.")
+                    handle.write(chunk)
+            if received == 0:
+                raise HTTPException(status_code=400, detail="업로드할 파일이 비어 있습니다.")
+            if _looks_like_mp4(temporary_file):
+                mime_type = "video/mp4"
+                asset_type = "video"
+                suffix = ".mp4"
+            elif _looks_like_jpeg(temporary_file):
+                mime_type = "image/jpeg"
+                asset_type = "frame"
+                suffix = ".jpg"
+            else:
+                raise HTTPException(status_code=415, detail="MP4 또는 JPG 파일만 업로드할 수 있습니다.")
+            asset_id = str(uuid4())
+            media_file = upload_dir / f"{uuid4().hex}{suffix}"
+            temporary_file.replace(media_file)
+            temporary_file = None
+            persisted = store.append_media_assets(
+                job_id,
+                [
+                    {
+                        "id": asset_id,
+                        "asset_type": asset_type,
+                        "local_path": str(media_file),
+                        "mime_type": mime_type,
+                        "source": "upload",
+                        "original_name": original_name,
+                    }
+                ],
+            )
+        except PublishPayloadLockedError:
+            if media_file is not None:
+                media_file.unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail="게시가 시작된 작업의 미디어는 변경할 수 없습니다.") from None
+        except HTTPException:
+            if temporary_file is not None:
+                temporary_file.unlink(missing_ok=True)
+            if media_file is not None:
+                media_file.unlink(missing_ok=True)
+            raise
+        except (OSError, ValueError) as exc:
+            if temporary_file is not None:
+                temporary_file.unlink(missing_ok=True)
+            if media_file is not None:
+                media_file.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        asset = next(item for item in persisted if item["id"] == asset_id)
+        return {
+            "job_id": job_id,
+            "asset": public_rednote_asset(job_id, asset),
+            "assets": [public_rednote_asset(job_id, item) for item in persisted],
+        }
+
     @app.get("/api/jobs/{job_id}/rednote-assets/{asset_id}")
-    def serve_rednote_frame_asset(
+    def serve_job_media_asset(
         job_id: str,
         asset_id: str,
         store: WorkbenchStore = Depends(get_store),
@@ -1834,8 +1941,8 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
             ),
             None,
         )
-        if asset is None or asset.get("asset_type") != "frame":
-            raise HTTPException(status_code=404, detail="RedNote frame not found")
+        if asset is None or asset.get("asset_type") not in {"video", "frame"}:
+            raise HTTPException(status_code=404, detail="Media asset not found")
         output_root = os.environ.get(
             REDNOTE_OUTPUT_ROOT_ENV,
             str(Path.home() / "Downloads" / "rednote"),
@@ -1846,12 +1953,13 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
             local_path.relative_to(root)
             media_file = _strict_regular_file(local_path.parent, local_path.name)
         except ValueError:
-            raise HTTPException(status_code=404, detail="RedNote frame not found") from None
-        if not _looks_like_jpeg(media_file):
-            raise HTTPException(status_code=404, detail="RedNote frame not found")
+            raise HTTPException(status_code=404, detail="Media asset not found") from None
+        is_video = asset.get("asset_type") == "video"
+        if (is_video and not _looks_like_mp4(media_file)) or (not is_video and not _looks_like_jpeg(media_file)):
+            raise HTTPException(status_code=404, detail="Media asset not found")
         return FileResponse(
             media_file,
-            media_type="image/jpeg",
+            media_type="video/mp4" if is_video else "image/jpeg",
             headers={"Cache-Control": "private, no-store"},
         )
 

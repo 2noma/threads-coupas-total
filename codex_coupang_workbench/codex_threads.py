@@ -8,14 +8,14 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+from .thread_references import thread_reference_prompt_lines
 from .writer import DISCLOSURE
 
 DEFAULT_CODEX_MODEL = "gpt-5.6-terra"
-THREADS_COPY_MIN_CHARS = 150
-THREADS_COPY_MAX_CHARS = 250
-THREADS_COPY_MIN_SENTENCES = 3
-THREADS_COPY_MAX_SENTENCES = 5
-THREAD_REFERENCE_PATTERNS: tuple[str, ...] = ()
+THREADS_COPY_MIN_CHARS = 30
+THREADS_COPY_MAX_CHARS = 100
+THREADS_COPY_MIN_SENTENCES = 1
+THREADS_COPY_MAX_SENTENCES = 3
 PERSONAS = (
     ("result_proof", "결과가 보이는 순간"),
     ("clever_use", "의외의 쓰임"),
@@ -118,6 +118,17 @@ _CANNED_OBSERVATION_PATTERNS = (
     re.compile(r"(?:쓰는|찾는)\s*이유가\s*있었네"),
     re.compile(r"눈에\s*들어오(?:네|는지)"),
 )
+_TRANSLATED_AI_TONE_PATTERNS = (
+    re.compile(r"덜\s+분주하(?:겠|게)"),
+    re.compile(r"흐름이\s+(?:덜\s+)?끊"),
+    re.compile(r"눈에\s+들어온다"),
+    re.compile(r"존재감이\s+(?:꽤\s+)?선명"),
+    re.compile(r"장면이\s+(?:먼저\s+)?떠오른다"),
+    re.compile(r"장면부터[^.!?\n]{0,20}보게"),
+    re.compile(r"거창한\s+설명보다"),
+    re.compile(r"굳이\s+이까지"),
+    re.compile(r"꼭\s+필요한\s+순간마다\s+같은\s+말"),
+)
 
 
 class CodexThreadsError(RuntimeError):
@@ -138,6 +149,12 @@ def _korean_review_style_issues(text: str, *, allow_first_person: bool) -> list[
         if match:
             issues.append(
                 f"'{match.group(0)}' 같은 정형화된 관찰 결론 대신 구체적인 사용 장면으로 끝낼 것"
+            )
+    for pattern in _TRANSLATED_AI_TONE_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            issues.append(
+                f"'{match.group(0)}' 같은 번역투·AI 표현 대신 한국어 대화에서 바로 쓸 짧고 구체적인 표현으로 바꿀 것"
             )
     if not allow_first_person and _ACTUAL_USE_EXPERIENCE_PATTERN.search(text):
         issues.append("사용자 메모에 실제 사용 경험이 없으므로 1인칭 체험을 주장하지 말 것")
@@ -169,9 +186,8 @@ def _copy_grounding(product_facts: list[str], style: str) -> tuple[str, str]:
 
 
 def _reference_pattern_lines() -> list[str]:
-    if not THREAD_REFERENCE_PATTERNS:
-        return ["- 등록된 참고 패턴 없음"]
-    return [f"- {pattern}" for pattern in THREAD_REFERENCE_PATTERNS]
+    lines = thread_reference_prompt_lines()
+    return lines or ["- 등록된 참고 패턴 없음"]
 
 
 def generate_codex_threads_post(
@@ -356,9 +372,9 @@ def _build_codex_prompt(
             "- 설명문처럼 쓰지 마. 사양, 구성, 장점 나열 금지",
             "- 구매 전 같은 표현 쓰지 마. '확인해보세요', '추천', '필요한 분', '비교해볼 만' 같은 문구도 쓰지 마",
             "- 억지 반전, 랜덤 비유, 과장된 결과를 만들지 마",
-            "- 3~5개의 짧은 문장, 공백과 문장부호를 포함해 150~250자로 완성하기",
-            "- 불편한 상황 → 상품이 쓰이는 장면 → 구체적인 변화나 반응 순서로 자연스럽게 이어가기",
-            "- 같은 맥락을 반복해 글자 수만 늘리지 말고 각 문장에 새로운 상황이나 근거를 담기",
+            "- 1~3개의 짧은 문장, 공백과 문장부호를 포함해 30~100자로 완성하기",
+            "- 반응이나 현실적인 상황 하나로 시작해 확인된 쓰임 하나만 바로 붙이기",
+            "- 한 문구에 상품 특징은 하나만 쓰고, 글자 수를 채우기 위한 설명이나 결론은 덧붙이지 않기",
             "- 모든 문장은 짧은 해체(반말 구어체)로 쓰고, ~요·~습니다·~세요 같은 높임말 종결은 쓰지 마",
             "- 각 줄은 자연스러운 한국어로 의미를 완결하기",
             "- 마지막 문장은 상품명을 밝히거나 댓글을 안내하지 말고, 앞의 생활 장면과 자연스럽게 이어서 끝내기",
@@ -401,8 +417,8 @@ def edit_codex_threads_post(
             "상품을 해설하지 말고 구체적인 불편이 생기는 순간과 쓰임이 바로 이어지게 써.",
             "사용자 메모에 없는 직접 사용 경험이나 가족 반응을 만들지 마.",
             "상품명, 브랜드, 모델명, 가격, 할인, 링크, 해시태그는 쓰지 마.",
-            "3~5개의 짧은 문장, 공백과 문장부호를 포함해 150~250자의 해체 구어체로 완성해.",
-            "불편한 상황 → 상품이 쓰이는 장면 → 구체적인 변화나 반응 순서로 자연스럽게 이어가.",
+            "1~3개의 짧은 문장, 공백과 문장부호를 포함해 30~100자의 해체 구어체로 완성해.",
+            "반응이나 현실적인 상황 하나와 확인된 쓰임 하나만 남기고 나머지 설명은 삭제해.",
             "서로 밀접한 1~2문장을 한 문단으로 묶고, 새로운 상황·쓰임·결과로 넘어갈 때 빈 줄을 넣어 문단을 구분해.",
             "문장마다 기계적으로 줄바꿈하지 말고, 모바일 화면에서 의미 단위가 한눈에 읽히게 배치해.",
             "사용자 요청으로 등록된 참고 Threads 패턴은 원문을 복사하지 말고 구조와 리듬만 참고해.",
@@ -512,7 +528,8 @@ def edit_codex_threads_posts(
             "각 값은 완성된 Threads 본문 문자열이어야 해.",
             "직역투, 어색한 조사와 어미, 명사 나열, 설명체, 정형화된 관찰 결론을 자연스럽게 다시 써.",
             "상품을 해설하지 말고 구체적인 불편이 생기는 순간과 쓰임이 바로 이어지게 써.",
-            "각 본문은 3~5개의 짧은 문장과 150~250자의 해체 구어체로 완성해.",
+            "각 본문은 1~3개의 짧은 문장과 30~100자의 해체 구어체로 완성해.",
+            "반응이나 현실적인 상황 하나와 확인된 쓰임 하나만 남기고 긴 설명은 삭제해.",
             "서로 밀접한 1~2문장을 한 문단으로 묶고 상황·쓰임·결과가 바뀌는 곳에는 빈 줄을 넣어.",
             "문장마다 기계적으로 줄바꿈하지 말고 모바일에서 의미 단위가 한눈에 읽히게 배치해.",
             "상품명, 브랜드, 모델명, 가격, 할인, 링크, 해시태그는 쓰지 마.",

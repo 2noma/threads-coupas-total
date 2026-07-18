@@ -826,6 +826,43 @@ textarea {
   margin-top: 22px;
 }
 
+.media-upload-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  border: 1px dashed var(--color-coral);
+  border-radius: var(--radius-md);
+  padding: 18px;
+  background: var(--color-coral-soft);
+}
+
+.media-upload-box > div {
+  display: grid;
+  gap: 5px;
+}
+
+.media-upload-box span,
+.section-divider {
+  color: var(--color-muted);
+  font-size: 0.78rem;
+}
+
+.section-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0;
+}
+
+.section-divider::before,
+.section-divider::after {
+  height: 1px;
+  flex: 1;
+  background: var(--color-line);
+  content: '';
+}
+
 .rednote-card {
   display: grid;
 }

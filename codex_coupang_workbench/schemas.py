@@ -272,8 +272,8 @@ class ThreadsRemoteMediaPublishPayload(BaseModel):
         count = len(self.media_urls)
         if self.media_mode == "video" and count != 1:
             raise ValueError("video mode requires exactly one media URL")
-        if self.media_mode == "images" and not 2 <= count <= 5:
-            raise ValueError("images mode requires 2 to 5 media URLs")
-        if self.media_mode == "mixed" and count != 2:
-            raise ValueError("mixed mode requires one video and one image URL")
+        if self.media_mode == "images" and not 1 <= count <= 5:
+            raise ValueError("images mode requires 1 to 5 media URLs")
+        if self.media_mode == "mixed" and not 2 <= count <= 5:
+            raise ValueError("mixed mode requires 2 to 5 media URLs")
         return self

@@ -177,6 +177,7 @@
             <div><span class="eyebrow">후킹 문구</span><h3>결이 다른 문구를 한 번에 비교해보세요</h3></div>
             <span class="panel-hint">고정 6개 + 커스텀 1개</span>
           </div>
+          <p class="field-help" id="thread-reference-status" role="status">참고 Threads 목록을 확인하고 있습니다.</p>
           <div class="custom-persona-box">
             <label for="custom-persona-input">커스텀 페르소나 <span>선택</span></label>
             <div class="input-with-action">
@@ -209,9 +210,19 @@
 
         <section class="step-panel" id="panel-rednote" role="tabpanel" aria-labelledby="step-rednote" data-studio-panel="rednote" hidden>
           <div class="panel-heading">
-            <div><span class="eyebrow">RedNote 검색</span><h3>한글은 중국어 직역, 영어는 원문으로 영상 게시물을 찾습니다</h3></div>
+            <div><span class="eyebrow">미디어 준비</span><h3>파일을 바로 올리거나 RedNote에서 찾아보세요</h3></div>
             <span class="panel-hint">로그인된 Chrome 사용</span>
           </div>
+          <section class="media-upload-box" aria-labelledby="media-upload-title">
+            <div>
+              <strong id="media-upload-title">영상 또는 이미지 업로드</strong>
+              <span>MP4 영상 1개, JPG 이미지 최대 5장 · 혼합 시 영상 1개와 이미지 최대 4장</span>
+            </div>
+            <input class="sr-only" id="media-upload-input" type="file" accept="video/mp4,image/jpeg" multiple />
+            <button class="button button-primary" id="media-upload-button" type="button">파일 선택</button>
+          </section>
+          <p class="form-message" id="media-upload-message" role="status"></p>
+          <div class="section-divider"><span>또는 RedNote에서 찾기</span></div>
           <label for="rednote-query">RedNote 검색어</label>
           <div class="input-with-action query-actions">
             <input id="rednote-query" maxlength="50" placeholder="쿠팡 검색어를 입력하세요" autocomplete="off" />
@@ -245,13 +256,13 @@
 
         <section class="step-panel" id="panel-media" role="tabpanel" aria-labelledby="step-media" data-studio-panel="media" hidden>
           <div class="panel-heading">
-            <div><span class="eyebrow">미디어 구성</span><h3>미디어는 선택 · 사용 시 영상 1개 + 대표 이미지 1장</h3></div>
+            <div><span class="eyebrow">미디어 구성</span><h3>영상과 이미지를 최대 5개까지 구성하세요</h3></div>
             <span class="panel-hint" id="representative-status">대표 장면 대기</span>
           </div>
           <div id="media-assets" class="media-assets" aria-live="polite">
             <div class="empty-state"><strong>영상을 선택하면 자동으로 대표 장면을 고릅니다.</strong><span>서로 다른 장면을 3~5장 JPG로 저장합니다.</span></div>
           </div>
-          <p class="field-help">영상 1개와 JPG 이미지 1장을 골라 캐러셀로 게시할 수 있습니다. 선택하면 대표 장면을 분석해 6개 문구를 다시 만들고, 미디어를 쓰지 않으면 기존 텍스트 문구로 게시합니다.</p>
+          <p class="field-help">영상 없이 JPG 이미지 1~5장만 게시할 수 있습니다. 영상 1개와 JPG 이미지 최대 4장을 함께 선택할 수도 있습니다. 선택하면 이미지 장면을 분석해 6개 문구를 다시 만들고, 미디어를 쓰지 않으면 기존 텍스트 문구로 게시합니다.</p>
           <p class="form-message" id="media-message" role="status"></p>
           <div class="panel-footer"><button class="button button-quiet" type="button" data-prev-step="rednote">이전</button><div class="publish-buttons"><button class="button button-secondary" id="skip-media-selection-button" type="button">미디어 없이 문구 만들기</button><button class="button button-primary" id="save-media-selection-button" type="button">선택 저장하고 문구 만들기</button></div></div>
         </section>

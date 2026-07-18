@@ -4,10 +4,13 @@ import {
   availableStudioSteps,
   createStudioStore,
   createWorkflowRequestCoordinator,
+  deriveMediaSelection,
   isPublishPayloadLocked,
   isSelectedProfileConnected,
   mergeProductSearchResults,
   publishRetryPresentation,
+  reconcileMediaSelection,
+  redNoteInputQuery,
   redNoteSourceQuery,
   resolvePreviewProfile,
   safeThreadsOAuthUrl,
@@ -19,7 +22,7 @@ const APP_BASE_PATH = window.location.pathname.startsWith('/threads-copas') ? '/
 const STEP_META = Object.freeze({
   account: ['STEP 01', '먼저 발행 계정을 골라주세요'],
   product: ['STEP 02', '콘텐츠로 만들 상품을 찾아보세요'],
-  rednote: ['STEP 03', '상품 맥락에 맞는 RedNote 영상을 찾아보세요'],
+  rednote: ['STEP 03', '파일을 올리거나 RedNote 영상을 찾아보세요'],
   media: ['STEP 04', '영상 또는 대표 이미지를 구성하세요'],
   copy: ['STEP 05', '최종 미디어에 맞는 문구를 골라주세요'],
   publish: ['STEP 06', '게시되는 모든 내용을 마지막으로 확인하세요'],
@@ -255,7 +258,7 @@ function renderSummary(state) {
     : state.mediaMode === 'images'
       ? `이미지 ${state.selectedAssetIds.length}장`
       : state.mediaMode === 'mixed'
-        ? '영상 1개 · 이미지 1장'
+        ? `영상 1개 · 이미지 ${Math.max(0, state.selectedAssetIds.length - 1)}장`
       : state.selectedVariantId ? '미디어 없음' : '선택 전';
   const count = completedSteps(state).size;
   $('#summary-progress-bar').style.width = `${Math.round((count / 6) * 100)}%`;
@@ -282,6 +285,8 @@ function renderState(state) {
     '#rednote-search-button',
     '#download-rednote-url-button',
     '#download-rednote-button',
+    '#media-upload-button',
+    '#media-upload-input',
     '#skip-media-button',
     '#skip-media-selection-button',
     '#save-media-selection-button',
@@ -294,7 +299,7 @@ function renderState(state) {
   const profileSelect = $('#threads-profile-select');
   if (profileSelect.value !== state.selectedProfileKey) profileSelect.value = state.selectedProfileKey;
   const redNoteQueryInput = $('#rednote-query');
-  const sourceQuery = state.rednoteSourceQuery || coupangRedNoteSourceQuery(state);
+  const sourceQuery = redNoteInputQuery(state);
   if (redNoteQueryInput.value !== sourceQuery) redNoteQueryInput.value = sourceQuery;
   redNoteQueryInput.disabled = publishPayloadLocked;
   applyPublishRetryPresentation($('#retry-reply-button'), state.preview);
@@ -403,6 +408,21 @@ async function loadProfiles() {
   }
 }
 
+async function loadThreadReferenceStatus() {
+  try {
+    const response = await api('/api/thread-references');
+    const count = Number(response?.count || 0);
+    showMessage(
+      '#thread-reference-status',
+      count > 0
+        ? `참고 Threads ${count}개 적용 중`
+        : '현재 적용 중인 참고 Threads가 없습니다.',
+    );
+  } catch {
+    showMessage('#thread-reference-status', '참고 Threads 목록을 불러오지 못했습니다.');
+  }
+}
+
 function renderProfiles(state) {
   const select = $('#threads-profile-select');
   select.innerHTML = state.profiles.length
@@ -481,6 +501,7 @@ async function searchProducts(event) {
         selectedVariantId: '',
         commentText: '',
         rednoteSourceQuery: keyword,
+        rednoteSourceQueryManual: false,
         rednoteQuery: '',
         rednoteQueryGeneration: 0,
         rednoteSearchId: '',
@@ -552,6 +573,8 @@ function selectWorkflowProduct(product) {
   store.patch({
     jobId: '',
     selectedProduct: product,
+    rednoteSourceQuery: '',
+    rednoteSourceQueryManual: false,
     hookCandidates: [],
     variants: [],
     selectedVariantId: '',
@@ -769,9 +792,9 @@ function createCodexThreadsPrompt(product = store.getState().selectedProduct, pr
     '실제로 사용했다는 1인칭 후기나 가족의 반응을 지어내지 마.',
     '각 줄은 자연스러운 한국어로 의미를 완결해.',
     '링크, 광고 고지, 해시태그, 정확한 상품명은 본문에 넣지 마.',
-    '3~5개의 짧은 문장, 공백과 문장부호를 포함해 150~250자의 자연스러운 한국어로 작성해.',
-    '불편한 상황 → 상품이 쓰이는 장면 → 구체적인 변화나 반응 순서로 자연스럽게 이어줘.',
-    '같은 맥락을 반복해 글자 수만 늘리지 말고 각 문장에 새로운 상황이나 근거를 담아줘.',
+    '1~3개의 짧은 문장, 공백과 문장부호를 포함해 30~100자의 자연스러운 한국어로 작성해.',
+    '반응이나 현실적인 상황 하나로 시작해 확인된 쓰임 하나만 바로 붙여줘.',
+    '한 문구에는 상품 특징 하나만 쓰고 글자 수를 채우기 위한 설명이나 결론은 덧붙이지 마.',
     '~요, ~습니다, ~세요 같은 높임말 종결 없이 짧은 반말 구어체로 써.',
     '',
     `내부 참고용 상품명: ${product.product_name || ''}`,
@@ -928,18 +951,15 @@ function prefillRedNoteSourceQuery() {
   if (sourceQuery) store.patch({ rednoteSourceQuery: sourceQuery });
 }
 
-function clearRedNoteSearchState(sourceQuery) {
+function clearRedNoteSearchState(sourceQuery, { manual = false } = {}) {
   store.patch({
     rednoteSourceQuery: sourceQuery,
+    rednoteSourceQueryManual: manual,
     rednoteQuery: '',
     rednoteQueryGeneration: 0,
     rednoteSearchId: '',
     rednoteResults: [],
     selectedRednoteResultId: '',
-    assets: [],
-    mediaMode: '',
-    selectedAssetIds: [],
-    preview: null,
   });
 }
 
@@ -958,7 +978,7 @@ function updateRedNoteSourceQuery(event) {
     return;
   }
   invalidateWorkflowRequests();
-  clearRedNoteSearchState(event.currentTarget.value);
+  clearRedNoteSearchState(event.currentTarget.value, { manual: true });
 }
 
 async function searchRedNote(button) {
@@ -998,10 +1018,6 @@ async function searchRedNote(button) {
         rednoteSearchId: search.search_id,
         rednoteResults: search.results,
         selectedRednoteResultId: '',
-        assets: [],
-        mediaMode: '',
-        selectedAssetIds: [],
-        preview: null,
       });
       showMessage(
         '#rednote-message',
@@ -1057,7 +1073,7 @@ function chooseRedNoteResult(resultId) {
   if (rejectPublishPayloadEdit('#rednote-message')) return;
   if (!store.getState().rednoteResults.some((result) => result.result_id === resultId)) return;
   invalidateWorkflowRequests();
-  store.patch({ selectedRednoteResultId: resultId, assets: [], mediaMode: '', selectedAssetIds: [], preview: null });
+  store.patch({ selectedRednoteResultId: resultId });
 }
 
 async function downloadRedNote(button) {
@@ -1093,7 +1109,12 @@ async function downloadRedNote(button) {
       });
       if (completed === STALE_WORKFLOW_RESPONSE) return;
       const assets = completed.assets || [];
-      store.patch({ assets, mediaMode: 'mixed', selectedAssetIds: defaultMixedAssetIds(assets) });
+      const selection = reconcileMediaSelection(
+        assets,
+        store.getState().selectedAssetIds,
+        defaultMixedAssetIds(assets),
+      );
+      store.patch({ assets, mediaMode: selection.mode, selectedAssetIds: selection.assetIds, preview: null });
       $('#representative-status').textContent = `대표 장면 ${completed.frame_count}장 저장됨`;
       activeStep('media');
     } catch (error) {
@@ -1132,7 +1153,12 @@ async function downloadRedNoteUrl(button) {
       });
       if (completed === STALE_WORKFLOW_RESPONSE) return;
       const assets = completed.assets || [];
-      store.patch({ assets, mediaMode: 'mixed', selectedAssetIds: defaultMixedAssetIds(assets), preview: null });
+      const selection = reconcileMediaSelection(
+        assets,
+        store.getState().selectedAssetIds,
+        defaultMixedAssetIds(assets),
+      );
+      store.patch({ assets, mediaMode: selection.mode, selectedAssetIds: selection.assetIds, preview: null });
       $('#representative-status').textContent = `대표 장면 ${completed.frame_count}장 저장됨`;
       showMessage('#rednote-message', 'URL의 영상을 받았습니다. 대표 장면을 골라주세요.');
       activeStep('media');
@@ -1148,19 +1174,22 @@ function renderMediaAssets(state) {
     ? state.assets.map((asset) => {
       const selected = state.selectedAssetIds.includes(asset.id);
       const isVideo = asset.asset_type === 'video';
-      const disabled = !state.mediaMode;
       const media = isVideo
         ? `<video src="${escapeHtml(safeMediaUrl(asset.url))}" muted playsinline preload="metadata"></video>`
         : `<img src="${escapeHtml(safeMediaUrl(asset.url))}" alt="${Math.round((asset.timestamp_ms || 0) / 1000)}초 대표 장면" loading="lazy" />`;
-      return `<label class="media-card${selected ? ' is-selected' : ''}"><input type="checkbox" data-asset-id="${escapeHtml(asset.id)}" ${selected ? 'checked' : ''} ${disabled ? 'disabled' : ''} />${media}<span class="media-card-body"><span class="card-title">${isVideo ? '게시 영상' : `대표 이미지 ${Math.round((asset.timestamp_ms || 0) / 1000)}초`}</span><span class="card-meta">${isVideo ? '영상 1개 선택' : 'JPG 이미지 1장 선택'}</span></span></label>`;
+      const source = asset.source === 'upload' ? '직접 업로드' : 'RedNote';
+      const title = asset.original_name || (isVideo ? '게시 영상' : `대표 이미지 ${Math.round((asset.timestamp_ms || 0) / 1000)}초`);
+      return `<label class="media-card${selected ? ' is-selected' : ''}"><input type="checkbox" data-asset-id="${escapeHtml(asset.id)}" ${selected ? 'checked' : ''} />${media}<span class="media-card-body"><span class="card-title">${escapeHtml(title)}</span><span class="card-meta">${source} · ${isVideo ? 'MP4 영상' : 'JPG 이미지'}</span></span></label>`;
     }).join('')
     : '<div class="empty-state"><strong>영상을 선택하면 자동으로 대표 장면을 고릅니다.</strong><span>서로 다른 장면을 3~5장 JPG로 저장합니다.</span></div>';
 }
 
 function defaultMixedAssetIds(assets) {
+  const preferred = assets.filter((asset) => asset.source === 'rednote');
+  const candidates = preferred.length ? preferred : assets;
   return [
-    assets.find((asset) => asset.asset_type === 'video'),
-    assets.find((asset) => asset.asset_type === 'frame'),
+    candidates.find((asset) => asset.asset_type === 'video'),
+    candidates.find((asset) => asset.asset_type === 'frame'),
   ].filter(Boolean).map((asset) => asset.id);
 }
 
@@ -1169,19 +1198,26 @@ function toggleMediaAsset(assetId, checked) {
   if (rejectPublishPayloadEdit('#media-message')) return;
   const asset = state.assets.find((candidate) => candidate.id === assetId);
   if (!asset) return;
-  let ids = checked
-    ? [...state.selectedAssetIds.filter((id) => state.assets.find((candidate) => candidate.id === id)?.asset_type !== asset.asset_type), assetId]
+  const ids = checked
+    ? [...state.selectedAssetIds.filter((id) => asset.asset_type !== 'video' || state.assets.find((candidate) => candidate.id === id)?.asset_type !== 'video'), assetId]
     : state.selectedAssetIds.filter((id) => id !== assetId);
-  ids = [...new Set(ids)];
+  let selection;
+  try {
+    selection = deriveMediaSelection(state.assets, ids);
+  } catch (error) {
+    showMessage('#media-message', error.message);
+    renderMediaAssets(state);
+    return;
+  }
   invalidateWorkflowRequests();
-  store.patch({ selectedAssetIds: ids, preview: null });
+  store.patch({ selectedAssetIds: selection.assetIds, mediaMode: selection.mode, preview: null });
 }
 
 async function saveMediaSelection(button) {
   const state = store.getState();
   if (rejectPublishPayloadEdit('#media-message')) return;
-  if (state.mediaMode !== 'mixed' || state.selectedAssetIds.length !== 2) {
-    showMessage('#media-message', '영상 1개와 JPG 이미지 1장을 각각 선택해주세요.');
+  if (!state.mediaMode) {
+    showMessage('#media-message', '영상 1개, 이미지 1~5장, 또는 영상 1개와 이미지 최대 4장을 선택해주세요.');
     return;
   }
   invalidateWorkflowRequests();
@@ -1199,6 +1235,46 @@ async function saveMediaSelection(button) {
       await generateCopyAfterMediaDecision({ hasMedia: true });
     } catch (error) {
       showMessage('#media-message', error.message);
+    }
+  });
+}
+
+async function uploadLocalMedia(button) {
+  const state = store.getState();
+  const files = [...$('#media-upload-input').files];
+  if (rejectPublishPayloadEdit('#media-upload-message')) return;
+  if (!state.jobId || !files.length) {
+    showMessage('#media-upload-message', '업로드할 MP4 또는 JPG 파일을 선택해주세요.');
+    return;
+  }
+  const videoCount = files.filter((file) => file.type === 'video/mp4').length;
+  if (files.length > 5 || videoCount > 1 || (videoCount === 1 && files.length > 5)) {
+    showMessage('#media-upload-message', '영상 1개와 이미지 최대 4장, 또는 이미지 최대 5장까지 올릴 수 있습니다.');
+    return;
+  }
+  await withBusy(button, '업로드 중', async () => {
+    try {
+      let assets = state.assets;
+      const uploadedIds = [];
+      for (const file of files) {
+        const response = await api(`/api/jobs/${encodeURIComponent(state.jobId)}/media-uploads`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': file.type || 'application/octet-stream',
+            'X-Media-Filename': encodeURIComponent(file.name),
+          },
+          body: file,
+        });
+        assets = response.assets || assets;
+        uploadedIds.push(response.asset.id);
+      }
+      const selection = reconcileMediaSelection(assets, store.getState().selectedAssetIds, uploadedIds);
+      store.patch({ assets, selectedAssetIds: selection.assetIds, mediaMode: selection.mode, preview: null });
+      $('#media-upload-input').value = '';
+      showMessage('#media-upload-message', `${uploadedIds.length}개 파일을 업로드했습니다.`);
+      activeStep('media');
+    } catch (error) {
+      showMessage('#media-upload-message', error.message);
     }
   });
 }
@@ -1492,6 +1568,8 @@ function bindEvents() {
     if (button) openSameProductDiscovery(button.dataset.discoverySource);
   });
   $('#download-rednote-button').addEventListener('click', (event) => void downloadRedNote(event.currentTarget));
+  $('#media-upload-button').addEventListener('click', () => $('#media-upload-input').click());
+  $('#media-upload-input').addEventListener('change', (event) => void uploadLocalMedia($('#media-upload-button'), event));
   $('#media-assets').addEventListener('change', (event) => {
     const input = event.target.closest('[data-asset-id]');
     if (input) toggleMediaAsset(input.dataset.assetId, input.checked);
@@ -1542,7 +1620,13 @@ async function init() {
   bindEvents();
   store.subscribe(renderState);
   renderState(store.getState());
-  await Promise.allSettled([checkHealth(), loadSettings(), loadProfiles(), loadHistory()]);
+  await Promise.allSettled([
+    checkHealth(),
+    loadSettings(),
+    loadProfiles(),
+    loadHistory(),
+    loadThreadReferenceStatus(),
+  ]);
   await restoreJob();
   renderState(store.getState());
 }

@@ -219,40 +219,43 @@ def generate_threads_post(
 
 
 def _fit_threads_fallback(text: str, style: str) -> str:
+    del style
     paragraphs = [
         " ".join(part.split())
         for part in text.split("\n\n")
         if part.strip()
-    ][:5]
-    closings = {
-        "conversation": "비슷한 순간을 자주 겪는다면 어디에서 가장 흐름이 끊기는지도 궁금해짐.",
-        "emotional_reaction": "거창한 효과보다 자주 마주치는 한 장면이 달라지는지가 더 오래 기억에 남음.",
-        "result_proof": "결국 눈에 보이는 차이는 큰 표현보다 반복되던 번거로움이 줄어드는 순간에 드러남.",
-        "visual_desire": "작은 디테일이어도 자주 손이 가는 자리와 맞닿아 있으면 존재감이 꽤 선명해짐.",
-    }
-    default_closing = "결국 중요한 건 기능 이름보다, 자주 멈추게 되는 그 순간을 덜 번거롭게 만드는지임."
-    if len("\n\n".join(paragraphs)) < 150 and len(paragraphs) < 5:
-        paragraphs.append(closings.get(style, default_closing))
-    if len("\n\n".join(paragraphs)) < 150 and len(paragraphs) < 5:
-        paragraphs.append("손이 멈추던 지점을 떠올리면, 이 물건이 생활 속에서 맡는 역할도 훨씬 구체적으로 남음.")
+    ]
 
     selected: list[str] = []
     for paragraph in paragraphs:
-        candidate = "\n\n".join([*selected, paragraph])
-        if len(candidate) > 250:
+        sentences = [
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.!?…])\s+", paragraph)
+            if sentence.strip()
+        ]
+        for sentence in sentences:
+            if len(selected) >= 3:
+                break
+            candidate = "\n\n".join([*selected, sentence])
+            if len(candidate) > 100:
+                if not selected:
+                    selected.append(sentence[:99].rstrip(" ,.;:!?…") + "…")
+                break
+            selected.append(sentence)
+        if len(selected) >= 3 or len("\n\n".join(selected)) >= 100:
             break
-        selected.append(paragraph)
     return "\n\n".join(selected)
 
 
 def _threads_emotional_reaction_post(relatable: str) -> str:
     paragraphs = [paragraph for paragraph in relatable.split("\n\n") if paragraph.strip()]
     context = paragraphs[0] if paragraphs else relatable
+    detail = paragraphs[1] if len(paragraphs) > 1 else "자주 쓰는 물건일수록 이런 차이가 큼."
     return "\n\n".join(
         [
-            "이건 장면부터 한 번 더 보게 됨.",
+            "이건 좀 탐난다.",
             context,
-            "거창한 설명보다 실제로 쓰이는 순간이 먼저 기억에 남는 쪽.",
+            detail,
         ]
     )
 
@@ -292,6 +295,15 @@ def _threads_hook_sentence(product_name: str) -> str:
 
 def _threads_curiosity_post(product_name: str, facts: list[str]) -> str:
     context = " ".join([product_name, *facts]).lower()
+    if _has_any(context, ("쉐이커", "프로틴", "단백질")) and _has_any(
+        context, ("컨테이너", "가루", "파우더")
+    ):
+        return "\n\n".join(
+            [
+                "운동 갈 때 물통이랑 단백질 가루 통 따로 챙기기 은근 귀찮음.",
+                "컨테이너가 붙어 있으면 가루까지 한 번에 챙기면 됨.",
+            ]
+        )
     if _has_any(context, ("비상", "탈출", "도어", "개폐", "스트랩", "손잡이")):
         return "\n\n".join(
             [
@@ -337,7 +349,7 @@ def _threads_curiosity_post(product_name: str, facts: list[str]) -> str:
     if _has_any(context, ("썬쉐이드", "선루프", "차광", "햇빛", "그늘")):
         return "\n\n".join(
             [
-                "여름에 차 문을 열었는데\n좌석보다 머리 위 열기가 먼저 느껴질 때가 있음.",
+                "여름에 차 문을 열면\n머리 위로 들어오는 햇빛부터 신경 쓰일 때가 있음.",
                 "에어컨을 켜도 햇빛이 계속 들어오면\n차 안이 쉽게 편해지지 않음.",
                 "위쪽을 가리는 방식이\n왜 여름마다 다시 생각나는지 알 것 같음.",
             ]
@@ -423,10 +435,9 @@ def _threads_shock_post(relatable: str) -> str:
     detail = paragraphs[1] if len(paragraphs) > 1 else "평소에는 대수롭지 않게 넘기기 쉬운 불편임."
     return "\n\n".join(
         [
-            "딱 한 번 제대로 불편해지면\n그다음부터는 모른 척하기 어려움.",
+            "문제는 한 번 불편해지면 계속 신경 쓰인다는 거.",
             context,
             detail,
-            "문제는 해결 방식이 생각보다 단순해 보인다는 것.\n그래서 더 궁금해짐.",
         ]
     )
 
@@ -437,10 +448,9 @@ def _threads_story_post(relatable: str) -> str:
     detail = paragraphs[1] if len(paragraphs) > 1 else "필요한 순간마다 같은 자리에서 손이 멈춤."
     return "\n\n".join(
         [
-            "“이거 매번 왜 이러지?”\n별일 아닌데 꼭 필요한 순간마다 같은 말이 나옴.",
+            "“또 어디 갔지?”\n별거 아닌데 급할 때마다 찾게 됨.",
             context,
             detail,
-            "설명보다 그 장면이 먼저 떠오르는 걸 보면\n사람들이 찾는 이유가 따로 있는 듯함.",
         ]
     )
 
@@ -451,10 +461,9 @@ def _threads_viral_post(relatable: str) -> str:
     detail = paragraphs[1] if len(paragraphs) > 1 else "알고 보면 평소 불편과 바로 이어지는 방식임."
     return "\n\n".join(
         [
-            "처음 보고 눈을 의심함.\n이런 방식이 여기 왜 있어?",
+            "이거 나만 이제 알았나.",
             context,
             detail,
-            "별거 아닐 줄 알았는데 자꾸 생각남.\n이거 나만 이제 안 건가.",
         ]
     )
 
@@ -465,10 +474,9 @@ def _threads_honest_discovery_post(relatable: str) -> str:
     detail = paragraphs[1] if len(paragraphs) > 1 else "알고 보면 생활의 짧은 순간과 맞닿아 있음."
     return "\n\n".join(
         [
-            "처음엔 굳이 이까지 싶었음.",
+            "처음엔 굳이 필요할까 싶었음.",
             context,
             detail,
-            "쓰는 장면를 알고 나니\n왜 찾는지는 솔직히 조금 이해됨.",
         ]
     )
 
