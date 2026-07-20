@@ -197,10 +197,24 @@ def generate_threads_post(
 ) -> str:
     clean_name = product_name.strip() or "추천 상품"
     facts = _normalize_facts(product_facts or [])
+    product_public_facts = _public_content_facts(_dedupe(facts))
     if memo.strip():
         facts.extend(_normalize_facts([memo]))
     public_facts = _public_content_facts(_dedupe(facts))
     relatable = _threads_curiosity_post(clean_name, public_facts)
+    if style == "situational_check":
+        return _threads_situational_check_post(
+            clean_name,
+            product_public_facts,
+            relatable,
+        )
+    if style in {"relatable_life", "useful_discovery", "desire_reaction"}:
+        return _threads_korean_persona_post(
+            style,
+            public_facts,
+            relatable,
+            product_name=clean_name,
+        )
     if style in {"shock", "problem_solution", "result_proof"}:
         result = _threads_shock_post(relatable)
     elif style in {"story", "conversation"}:
@@ -216,6 +230,102 @@ def generate_threads_post(
     else:
         result = relatable
     return _fit_threads_fallback(result, style)
+
+
+def _threads_situational_check_post(
+    product_name: str,
+    facts: list[str],
+    relatable: str,
+) -> str:
+    checks = facts[:3]
+    if not checks:
+        return _fit_threads_fallback(relatable, "relatable_problem")
+
+    if any(term in product_name for term in ("거치대", "스탠드")):
+        situation = "화면 볼 때 각도나 자리가 자꾸 애매하면 체크."
+    else:
+        situation = " ".join(relatable.split("\n\n", 1)[0].split())
+
+    suffixes = (
+        " 실제 필요한 용도와 맞는지",
+        " 놓을 자리나 사용 조건에 맞는지",
+        " 오래 쓸 때도 신경 쓰이는 조건인지",
+    )
+    lines = [
+        situation,
+        *[
+            f"{index}. {fact}{_nominative_marker(fact)}{suffixes[index - 1]}"
+            for index, fact in enumerate(checks, start=1)
+        ],
+        "광고 문구보다 내가 자주 쓰는 장면과 조건에 하나씩 대입해보면 필요한 물건인지 훨씬 빨리 판단됨.",
+    ]
+    text = "\n".join(lines)
+    if len(text) < 150:
+        lines[-1] = (
+            "광고 문구보다 내가 자주 쓰는 장면과 조건에 하나씩 대입해보는 게 중요함. "
+            "놓을 자리와 실제 사용 빈도까지 같이 보면 필요한 물건인지 훨씬 빨리 판단됨."
+        )
+        text = "\n".join(lines)
+    return text[:220].rstrip()
+
+
+def _threads_korean_persona_post(
+    style: str,
+    facts: list[str],
+    relatable: str,
+    *,
+    product_name: str = "",
+) -> str:
+    situation = " ".join(relatable.split("\n\n", 1)[0].split())
+    clean_name = re.sub(r"\s+", "", product_name).lower()
+    usable_facts = [
+        fact
+        for fact in facts
+        if not clean_name or re.sub(r"\s+", "", fact).lower() not in clean_name
+    ]
+    first_fact = (usable_facts[0] if usable_facts else "생활에서 바로 쓰이는 핵심 기능")[:50]
+    second_fact = (
+        usable_facts[1] if len(usable_facts) > 1 else "내가 자주 쓰는 자리와 조건"
+    )[:50]
+    if style == "useful_discovery":
+        paragraphs = [
+            "익숙한 물건도 쓰는 장면이 달라지면 갑자기 쓸모가 또렷해질 때가 있음.",
+            situation,
+            f"{first_fact}{_object_marker(first_fact)} 활용하면 번거롭게 따로 챙기거나 찾던 과정을 한 자리에서 정리할 수 있음.",
+            f"여기에 {second_fact}까지 맞으면 한 번 보고 끝나는 기능이 아니라 평소에도 바로 써먹기 좋음.",
+        ]
+    elif style == "desire_reaction":
+        paragraphs = [
+            "솔직히 이런 생활 디테일은 좀 탐남.",
+            situation,
+            f"{first_fact}처럼 눈에 보이는 포인트가 분명하면 예쁘다는 반응에서 끝나지 않고 실제 쓰임까지 바로 이해됨.",
+            f"{second_fact}도 내 생활과 맞는다면 매일 보이는 자리에서 은근히 만족도가 쌓일 만한 부분임.",
+        ]
+    else:
+        paragraphs = [
+            situation,
+            "별거 아닌 것 같아도 꼭 급할 때 한 번씩 손이 더 가는 일이 은근히 스트레스임.",
+            f"{first_fact}처럼 자리를 나누거나 준비 과정을 줄여주는 포인트가 있으면 반복되는 불편을 덜 수 있음.",
+            f"결국 {second_fact}까지 내 생활과 맞는지 보면 매일 쓰는 공간에서 체감할 차이가 더 분명해짐.",
+        ]
+    return _fit_long_threads_fallback(paragraphs)
+
+
+def _fit_long_threads_fallback(paragraphs: list[str]) -> str:
+    selected = [" ".join(paragraph.split()) for paragraph in paragraphs if paragraph.strip()]
+    text = "\n\n".join(selected[:5])
+    if len(text) < 150 and selected:
+        selected[-1] = selected[-1].rstrip(".") + ", 그래서 실제 쓰는 자리와 빈도까지 같이 보면 판단하기 쉬움."
+        text = "\n\n".join(selected[:5])
+    if len(text) <= 220:
+        return text
+    fitted: list[str] = []
+    for paragraph in selected:
+        candidate = "\n\n".join([*fitted, paragraph])
+        if len(candidate) > 220:
+            break
+        fitted.append(paragraph)
+    return "\n\n".join(fitted) if len(fitted) >= 3 else text[:219].rstrip() + "…"
 
 
 def _fit_threads_fallback(text: str, style: str) -> str:
@@ -683,6 +793,13 @@ def _subject_marker(text: str) -> str:
     if last is None:
         return "은"
     return "은" if (ord(last) - 0xAC00) % 28 else "는"
+
+
+def _nominative_marker(text: str) -> str:
+    last = _last_korean_syllable(text)
+    if last is None:
+        return "이"
+    return "이" if (ord(last) - 0xAC00) % 28 else "가"
 
 
 def _topic_marker(text: str) -> str:

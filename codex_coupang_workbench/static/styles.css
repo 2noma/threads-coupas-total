@@ -1053,6 +1053,22 @@ textarea {
   white-space: nowrap;
 }
 
+.summary-card dd a {
+  display: block;
+  overflow: hidden;
+  color: var(--color-charcoal-soft);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-card dd a[aria-disabled="true"] {
+  color: var(--color-muted);
+  pointer-events: none;
+  text-decoration: none;
+}
+
 .summary-progress {
   height: 7px;
   overflow: hidden;

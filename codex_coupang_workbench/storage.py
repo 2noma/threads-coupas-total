@@ -73,19 +73,23 @@ _PUBLISH_CHECKPOINT_ALIASES = {
     "container_id": "publish_container_id",
 }
 _COPY_VARIANT_ORDER = {
-    "result_proof": 0,
-    "clever_use": 1,
-    "visual_desire": 2,
-    "emotional_reaction": 3,
-    "relatable_problem": 4,
-    "conversation": 5,
-    "custom": 6,
-    "curiosity": 10,
-    "relatable": 11,
-    "problem_solution": 12,
-    "honest_discovery": 13,
-    "story": 14,
-    "conversion": 15,
+    "relatable_life": 0,
+    "useful_discovery": 1,
+    "desire_reaction": 2,
+    "situational_check": 3,
+    "custom": 4,
+    "result_proof": 10,
+    "clever_use": 11,
+    "visual_desire": 12,
+    "emotional_reaction": 13,
+    "relatable_problem": 14,
+    "conversation": 15,
+    "curiosity": 20,
+    "relatable": 21,
+    "problem_solution": 22,
+    "honest_discovery": 23,
+    "story": 24,
+    "conversion": 25,
 }
 THREADS_OAUTH_STATE_TTL_SECONDS = 600
 REMOTE_PUBLISH_LEASE_TTL_SECONDS = 300
@@ -685,8 +689,8 @@ class WorkbenchStore:
                 raise ValueError("media asset id must be unique")
             seen.add(asset_id)
             source = str(raw.get("source") or "upload").strip().lower()
-            if source not in {"upload", "rednote"}:
-                raise ValueError("media asset source must be upload or rednote")
+            if source not in {"upload", "rednote", "product"}:
+                raise ValueError("media asset source must be upload, rednote, or product")
             asset_type = str(raw.get("asset_type") or "").strip().lower()
             if asset_type not in _REDNOTE_ASSET_TYPES:
                 raise ValueError("media asset_type must be video or frame")

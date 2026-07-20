@@ -18,6 +18,8 @@ class ProductContext:
     image_url: str = ""
     facts: list[str] | None = None
     detail_images: list[str] | None = None
+    detail_texts: list[str] | None = None
+    review_blocks: list[str] | None = None
 
 
 class _ProductMetaParser(HTMLParser):

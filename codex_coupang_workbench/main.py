@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
 import re
@@ -27,11 +26,17 @@ from .coupang_partners import (
 from .codex_threads import (
     PERSONAS,
     CodexThreadsError,
+    _copy_contract_issues,
     edit_codex_threads_posts,
     generate_codex_threads_post,
+    generate_codex_threads_posts,
 )
 from .codex_rednote import generate_rednote_query
-from .codex_product_images import CodexProductImageError, analyze_detail_images
+from .codex_product_images import (
+    CodexProductImageError,
+    analyze_product_context,
+    download_product_media_images,
+)
 from .codex_media_analysis import CodexMediaAnalysisError, analyze_selected_frames
 from .local_chrome import LocalChromeError, fetch_chrome_product_context, search_chrome_products
 from .naver import publish_handoff_message
@@ -46,6 +51,7 @@ from .schemas import (
     CopySelectionPayload,
     JobCreatePayload,
     MediaCandidatePayload,
+    ProductImageImportPayload,
     MediaSelectionPayload,
     PublishHandoff,
     RedNoteCompletePayload,
@@ -286,6 +292,13 @@ def merge_product_facts(*fact_groups: list[str] | tuple[str, ...] | None) -> lis
             if clean_fact and clean_fact not in merged:
                 merged.append(clean_fact)
     return merged
+
+
+def combined_product_analysis_facts(official_facts: list[str], review_insights: list[str]) -> list[str]:
+    return merge_product_facts(
+        [f"상품 정보: {fact}" for fact in official_facts],
+        [f"리뷰 인사이트: {insight}" for insight in review_insights],
+    )
 
 
 def selected_media_scene_facts(job_id: str, store: WorkbenchStore) -> list[str]:
@@ -1430,16 +1443,38 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
             resolved_url=context.resolved_url or product_url,
         )
         response["detail_images"] = list(context.detail_images or [])
+        response["detail_texts"] = list(context.detail_texts or [])
+        response["review_blocks"] = list(context.review_blocks or [])
+        response["detail_image_count"] = len(context.detail_images or [])
+        response["review_count"] = len(context.review_blocks or [])
         return response
 
     @app.post("/api/coupang/detail-image-analysis")
     def analyze_coupang_detail_images(payload: CoupangProductPreviewPayload) -> dict[str, Any]:
         try:
             context = fetch_chrome_product_context(payload.product_url.strip())
-            facts = analyze_detail_images(context.page_title, list(context.detail_images or []))
+            analysis = analyze_product_context(
+                context.page_title,
+                detail_texts=list(context.detail_texts or []),
+                review_blocks=list(context.review_blocks or []),
+                image_urls=list(context.detail_images or []),
+            )
         except (LocalChromeError, CodexProductImageError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        return {"product_name": context.page_title, "facts": facts, "detail_image_count": len(context.detail_images or [])}
+        official_facts = analysis["official_facts"]
+        review_insights = analysis["review_insights"]
+        return {
+            "product_name": context.page_title,
+            "image_url": context.image_url,
+            "official_facts": official_facts,
+            "review_insights": review_insights,
+            "facts": combined_product_analysis_facts(official_facts, review_insights),
+            "detail_texts": list(context.detail_texts or []),
+            "review_blocks": list(context.review_blocks or []),
+            "detail_images": list(context.detail_images or []),
+            "detail_image_count": len(context.detail_images or []),
+            "review_count": len(context.review_blocks or []),
+        }
 
     @app.post("/api/coupang/deeplink")
     def create_coupang_deeplink_endpoint(
@@ -1458,10 +1493,15 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
     ) -> dict[str, Any]:
         product_url = payload.product_url.strip()
         parsed_product_url = urlparse(product_url)
-        if (
+        is_search_tracking_url = (
             parsed_product_url.netloc.lower() == "link.coupang.com"
             and parsed_product_url.path.startswith("/re/")
-        ):
+        )
+        is_coupang_product_page = (
+            parsed_product_url.netloc.lower() in {"coupang.com", "www.coupang.com"}
+            and parsed_product_url.path.startswith("/vp/products/")
+        )
+        if is_search_tracking_url or is_coupang_product_page:
             settings = store.get_settings()
             try:
                 deeplink = create_coupang_deeplink(
@@ -1923,6 +1963,60 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
             "job_id": job_id,
             "asset": public_rednote_asset(job_id, asset),
             "assets": [public_rednote_asset(job_id, item) for item in persisted],
+        }
+
+    @app.post("/api/jobs/{job_id}/product-images", status_code=201)
+    def import_job_product_images(
+        job_id: str,
+        payload: ProductImageImportPayload,
+        store: WorkbenchStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        job = store.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        existing = store.list_rednote_assets(job_id)
+        if any(asset.get("source") == "product" for asset in existing):
+            return {
+                "job_id": job_id,
+                "assets": [public_rednote_asset(job_id, asset) for asset in existing],
+            }
+        reject_locked_publish_mutation(job)
+        output_root = Path(
+            os.environ.get(REDNOTE_OUTPUT_ROOT_ENV, str(Path.home() / "Downloads" / "rednote"))
+        ).expanduser()
+        downloaded: list[Path] = []
+        try:
+            output_root.mkdir(parents=True, exist_ok=True)
+            root = _strict_directory(output_root, "Media output root")
+            product_dir = root / "product-images" / job_id
+            product_dir.mkdir(parents=True, exist_ok=True)
+            product_dir = _strict_directory(product_dir, "Product image directory")
+            downloaded = download_product_media_images(payload.image_urls, product_dir)
+            persisted = store.append_media_assets(
+                job_id,
+                [
+                    {
+                        "id": str(uuid4()),
+                        "asset_type": "frame",
+                        "local_path": str(path),
+                        "mime_type": "image/jpeg",
+                        "source": "product",
+                        "original_name": f"상품 이미지 {index}.jpg",
+                    }
+                    for index, path in enumerate(downloaded, 1)
+                ],
+            )
+        except PublishPayloadLockedError:
+            for path in downloaded:
+                path.unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail="게시가 시작된 작업의 미디어는 변경할 수 없습니다.") from None
+        except (OSError, ValueError, CodexProductImageError) as exc:
+            for path in downloaded:
+                path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {
+            "job_id": job_id,
+            "assets": [public_rednote_asset(job_id, asset) for asset in persisted],
         }
 
     @app.get("/api/jobs/{job_id}/rednote-assets/{asset_id}")
@@ -2560,30 +2654,46 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
             "prompt": payload.codex_threads_prompt,
         }
 
-        def generate_persona(spec: dict[str, str]) -> str:
-            return generate_codex_threads_post(
-                **codex_kwargs,
-                style=spec["persona_key"],
-                custom_instruction=spec["custom_instruction"],
-            ).strip()
-
         generated_drafts: dict[str, str] = {}
-        with ThreadPoolExecutor(max_workers=min(4, len(target_specs))) as executor:
-            pending = {
-                executor.submit(
-                    generate_persona,
-                    spec,
-                ): spec["persona_key"]
-                for spec in target_specs
-            }
-            for future in as_completed(pending):
-                persona_key = pending[future]
-                try:
-                    generated = future.result().strip()
-                    if generated:
-                        generated_drafts[persona_key] = generated
-                except CodexThreadsError:
-                    continue
+        try:
+            generated_drafts = generate_codex_threads_posts(
+                **codex_kwargs,
+                persona_specs=target_specs,
+            )
+        except CodexThreadsError:
+            generated_drafts = {}
+
+        invalid_specs = [
+            spec
+            for spec in target_specs
+            if _copy_contract_issues(
+                generated_drafts.get(spec["persona_key"], ""),
+                spec["persona_key"],
+            )
+        ]
+        if invalid_specs:
+            try:
+                retried_drafts = generate_codex_threads_posts(
+                    **codex_kwargs,
+                    persona_specs=invalid_specs,
+                )
+            except CodexThreadsError:
+                retried_drafts = {}
+            for spec in invalid_specs:
+                persona_key = spec["persona_key"]
+                retried = retried_drafts.get(persona_key, "").strip()
+                if retried and not _copy_contract_issues(retried, persona_key):
+                    generated_drafts[persona_key] = retried
+
+        generated_drafts = {
+            spec["persona_key"]: generated_drafts[spec["persona_key"]]
+            for spec in target_specs
+            if spec["persona_key"] in generated_drafts
+            and not _copy_contract_issues(
+                generated_drafts[spec["persona_key"]],
+                spec["persona_key"],
+            )
+        }
 
         if generated_drafts:
             try:
@@ -2596,7 +2706,10 @@ def create_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
                 )
                 for persona_key, edited in edited_drafts.items():
                     clean_edited = edited.strip()
-                    if clean_edited:
+                    if clean_edited and not _copy_contract_issues(
+                        clean_edited,
+                        persona_key,
+                    ):
                         variant_texts[persona_key] = clean_edited
             except CodexThreadsError:
                 pass

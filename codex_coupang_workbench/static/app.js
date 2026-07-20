@@ -8,9 +8,12 @@ import {
   isPublishPayloadLocked,
   isSelectedProfileConnected,
   mergeProductSearchResults,
+  productMediaImageUrls,
+  productSummaryLinks,
   publishRetryPresentation,
   reconcileMediaSelection,
   redNoteInputQuery,
+  redNoteSkipTarget,
   redNoteSourceQuery,
   resolvePreviewProfile,
   safeThreadsOAuthUrl,
@@ -251,6 +254,9 @@ function renderSummary(state) {
   const rednote = selectedRedNoteResult();
   $('#summary-profile').textContent = profile?.display_name || '선택 전';
   $('#summary-product').textContent = state.selectedProduct?.product_name || '선택 전';
+  const summaryLinks = productSummaryLinks(state.selectedProduct);
+  renderSummaryLink('#summary-product-url', summaryLinks.originalUrl, '선택 전');
+  renderSummaryLink('#summary-partner-url', summaryLinks.partnerUrl, state.selectedProduct ? '생성 전' : '선택 전');
   $('#summary-copy').textContent = variant?.label || variant?.persona_label || '선택 전';
   $('#summary-rednote').textContent = rednote?.title || (state.assets.length ? '영상 저장 완료' : '선택 전');
   $('#summary-media').textContent = state.mediaMode === 'video'
@@ -265,6 +271,19 @@ function renderSummary(state) {
   $('#summary-progress-label').textContent = `${count} / 6 단계 완료`;
 }
 
+function renderSummaryLink(selector, url, emptyLabel) {
+  const link = $(selector);
+  link.textContent = url || emptyLabel;
+  link.title = url || '';
+  if (url) {
+    link.href = url;
+    link.removeAttribute('aria-disabled');
+    return;
+  }
+  link.removeAttribute('href');
+  link.setAttribute('aria-disabled', 'true');
+}
+
 function renderState(state) {
   renderNavigation(state);
   renderSummary(state);
@@ -273,6 +292,9 @@ function renderState(state) {
   renderVariants(state);
   renderRedNoteResults(state);
   renderSameProductDiscovery(state);
+  $('#skip-media-button').textContent = redNoteSkipTarget(state.assets) === 'media'
+    ? '상품 이미지 선택하기'
+    : '미디어 없이 문구 만들기';
   renderMediaAssets(state);
   renderFinalPreview(state);
   renderHistory(state);
@@ -572,7 +594,11 @@ function selectWorkflowProduct(product) {
   invalidateWorkflowRequests();
   store.patch({
     jobId: '',
-    selectedProduct: product,
+    selectedProduct: {
+      ...product,
+      original_url: product.original_url || product.product_url || '',
+      partner_url: product.partner_url || '',
+    },
     rednoteSourceQuery: '',
     rednoteSourceQueryManual: false,
     hookCandidates: [],
@@ -643,20 +669,26 @@ async function enrichSelectedProductWithChromeContext(product) {
     if (context === STALE_WORKFLOW_RESPONSE) return;
     const current = store.getState().selectedProduct;
     if (!current || current.product_url !== productUrl) return;
-    const facts = normalizedProductFacts([
+    const combinedFacts = [
       ...(context.facts || []),
+      ...(context.official_facts || []).map((fact) => `상품 정보: ${fact}`),
+      ...(context.review_insights || []).map((insight) => `리뷰 인사이트: ${insight}`),
+    ];
+    const facts = normalizedProductFacts([
+      ...combinedFacts,
       ...(current.facts || []),
     ].join('\n'));
     store.patch({
       selectedProduct: {
         ...current,
         product_name: context.product_name || current.product_name,
-        product_url: context.product_url || current.product_url,
+        product_url: current.product_url,
         image_url: context.image_url || current.image_url,
+        detail_images: productMediaImageUrls(context.detail_images),
         facts,
       },
     });
-    showMessage('#product-message', `자동 분석한 상품 정보를 문구 생성에 반영했습니다. 쿠팡 상세 이미지 ${context.detail_image_count || 0}장을 분석했으며, 문구용 상품 정보에서 확인·수정할 수 있습니다.`);
+    showMessage('#product-message', `자동 분석한 상품 정보를 문구 생성에 반영했습니다. 쿠팡 상세 이미지 ${context.detail_image_count || 0}장과 리뷰 ${context.review_count || 0}개를 분석했으며, 문구용 상품 정보에서 확인·수정할 수 있습니다.`);
   } catch (error) {
     const current = store.getState().selectedProduct;
     if (current?.product_url === productUrl) {
@@ -687,6 +719,7 @@ async function useManualProduct(button) {
         product_id: preview.product_id,
         product_name: preview.product_name || productName,
         product_url: preview.original_url || productUrl,
+        original_url: preview.original_url || productUrl,
         partner_url: preview.partner_url || '',
         image_url: preview.image_url || '',
         facts: preview.facts || [],
@@ -768,13 +801,58 @@ async function prepareMediaSearch(button) {
         commentText: '',
         preview: null,
       });
+      let importedProductImageCount = 0;
+      try {
+        importedProductImageCount = await ensureProductImagesForJob(response.id, analyzedProduct);
+      } catch (error) {
+        showMessage('#product-message', `상품 이미지는 가져오지 못했지만 계속 진행할 수 있습니다. (${error.message})`);
+      }
       prefillRedNoteSourceQuery();
       activeStep('rednote');
-      showMessage('#rednote-message', '미디어를 먼저 찾고, 선택이 끝난 뒤 문구를 한 번만 만듭니다.');
+      showMessage('#rednote-message', importedProductImageCount
+        ? `쿠팡 상품 이미지 ${importedProductImageCount}장을 미디어 후보에 추가했습니다. RedNote 미디어도 함께 찾을 수 있습니다.`
+        : '미디어를 먼저 찾고, 선택이 끝난 뒤 문구를 한 번만 만듭니다.');
     } catch (error) {
       showMessage('#product-message', error.message);
     }
   });
+}
+
+async function ensureProductImagesForJob(jobId, product) {
+  const current = store.getState();
+  const existingCount = current.assets.filter((asset) => asset.source === 'product').length;
+  if (!jobId || existingCount || isPublishPayloadLocked(current.preview)) return existingCount;
+
+  let productImageUrls = productMediaImageUrls(product?.detail_images);
+  if (!productImageUrls.length) {
+    const productUrl = String(product?.original_url || product?.product_url || '').trim();
+    if (!productUrl) return 0;
+    const context = await api('/api/coupang/chrome-product-context', {
+      method: 'POST',
+      body: JSON.stringify({ product_url: productUrl }),
+    });
+    if (store.getState().jobId !== jobId) return 0;
+    productImageUrls = productMediaImageUrls(context.detail_images);
+    const selectedProduct = store.getState().selectedProduct;
+    if (selectedProduct) {
+      store.patch({
+        selectedProduct: {
+          ...selectedProduct,
+          detail_images: productImageUrls,
+        },
+      });
+    }
+  }
+  if (!productImageUrls.length) return 0;
+
+  const imported = await api(`/api/jobs/${encodeURIComponent(jobId)}/product-images`, {
+    method: 'POST',
+    body: JSON.stringify({ image_urls: productImageUrls }),
+  });
+  if (store.getState().jobId !== jobId) return 0;
+  const assets = imported.assets || [];
+  store.patch({ assets, preview: null });
+  return assets.filter((asset) => asset.source === 'product').length;
 }
 
 function createCodexThreadsPrompt(product = store.getState().selectedProduct, productFacts = product?.facts || []) {
@@ -792,7 +870,7 @@ function createCodexThreadsPrompt(product = store.getState().selectedProduct, pr
     '실제로 사용했다는 1인칭 후기나 가족의 반응을 지어내지 마.',
     '각 줄은 자연스러운 한국어로 의미를 완결해.',
     '링크, 광고 고지, 해시태그, 정확한 상품명은 본문에 넣지 마.',
-    '1~3개의 짧은 문장, 공백과 문장부호를 포함해 30~100자의 자연스러운 한국어로 작성해.',
+    '3~5개의 자연스러운 문장, 공백과 문장부호를 포함해 150~220자의 자연스러운 한국어로 작성해.',
     '반응이나 현실적인 상황 하나로 시작해 확인된 쓰임 하나만 바로 붙여줘.',
     '한 문구에는 상품 특징 하나만 쓰고 글자 수를 채우기 위한 설명이나 결론은 덧붙이지 마.',
     '~요, ~습니다, ~세요 같은 높임말 종결 없이 짧은 반말 구어체로 써.',
@@ -846,9 +924,21 @@ async function generateCopy({ regenerate = false, afterMediaDecision = false } =
         })
       ));
       if (response === STALE_WORKFLOW_RESPONSE) return false;
+      const originalUrl = productWithFacts.original_url || productWithFacts.product_url;
+      const responseLinks = productSummaryLinks({
+        original_url: originalUrl,
+        product_url: response.job.product_url,
+        partner_url: productWithFacts.partner_url,
+      });
       store.patch({
         jobId: response.job.id,
-        selectedProduct: { ...productWithFacts, product_name: response.job.product_name, product_url: response.job.product_url },
+        selectedProduct: {
+          ...productWithFacts,
+          product_name: response.job.product_name,
+          original_url: originalUrl,
+          partner_url: responseLinks.partnerUrl,
+          product_url: response.job.product_url,
+        },
         hookCandidates: response.hook_candidates || [],
         variants: response.variants,
         selectedVariantId: response.selected_variant_id,
@@ -1177,7 +1267,11 @@ function renderMediaAssets(state) {
       const media = isVideo
         ? `<video src="${escapeHtml(safeMediaUrl(asset.url))}" muted playsinline preload="metadata"></video>`
         : `<img src="${escapeHtml(safeMediaUrl(asset.url))}" alt="${Math.round((asset.timestamp_ms || 0) / 1000)}초 대표 장면" loading="lazy" />`;
-      const source = asset.source === 'upload' ? '직접 업로드' : 'RedNote';
+      const source = asset.source === 'upload'
+        ? '직접 업로드'
+        : asset.source === 'product'
+          ? '쿠팡 상품'
+          : 'RedNote';
       const title = asset.original_name || (isVideo ? '게시 영상' : `대표 이미지 ${Math.round((asset.timestamp_ms || 0) / 1000)}초`);
       return `<label class="media-card${selected ? ' is-selected' : ''}"><input type="checkbox" data-asset-id="${escapeHtml(asset.id)}" ${selected ? 'checked' : ''} />${media}<span class="media-card-body"><span class="card-title">${escapeHtml(title)}</span><span class="card-meta">${source} · ${isVideo ? 'MP4 영상' : 'JPG 이미지'}</span></span></label>`;
     }).join('')
@@ -1302,6 +1396,11 @@ async function generateCopyAfterMediaDecision({ hasMedia }) {
 async function skipMedia(button) {
   const state = store.getState();
   if (rejectPublishPayloadEdit('#media-message')) return;
+  if (button.id === 'skip-media-button' && redNoteSkipTarget(state.assets) === 'media') {
+    activeStep('media');
+    showMessage('#media-message', '쿠팡 상품 이미지에서 게시할 이미지를 선택해주세요.');
+    return;
+  }
   invalidateWorkflowRequests();
   await withBusy(button, '문구 준비 중', async () => {
     try {
@@ -1467,10 +1566,23 @@ async function restoreJob() {
         ? `${APP_BASE_PATH}/api/jobs/${state.jobId}/rednote-video`
         : `${APP_BASE_PATH}/api/jobs/${state.jobId}/rednote-assets/${asset.id}`),
     }));
+    const storedProduct = state.selectedProduct || {};
+    const storedLinks = productSummaryLinks(storedProduct);
+    const restoredPartnerUrl = storedLinks.partnerUrl || (
+      !storedLinks.originalUrl || job.product_url !== storedLinks.originalUrl ? job.product_url : ''
+    );
     store.patch({
       preview,
       selectedProfileKey: job.selected_profile_key || state.selectedProfileKey,
-      selectedProduct: { product_name: job.product_name, product_url: job.product_url, image_url: job.image_url || '', facts: [] },
+      selectedProduct: {
+        product_name: job.product_name,
+        original_url: storedLinks.originalUrl,
+        partner_url: restoredPartnerUrl,
+        product_url: job.product_url || storedProduct.product_url || '',
+        image_url: job.image_url || storedProduct.image_url || '',
+        detail_images: productMediaImageUrls(storedProduct.detail_images),
+        facts: storedProduct.facts || [],
+      },
       hookCandidates: preview.hook_candidates || [],
       variants,
       selectedVariantId: job.selected_copy_variant_id || preview.selected_copy_variant?.id || '',
@@ -1481,6 +1593,12 @@ async function restoreJob() {
       mediaMode: job.media_mode || '',
       selectedAssetIds: (preview.selected_rednote_assets || []).map((asset) => asset.id),
     });
+    try {
+      const count = await ensureProductImagesForJob(state.jobId, store.getState().selectedProduct);
+      if (count) showMessage('#media-message', `쿠팡 상품 이미지 ${count}장을 미디어 후보에 추가했습니다.`);
+    } catch (error) {
+      showMessage('#product-message', `기존 작업의 상품 이미지를 자동 보강하지 못했습니다. (${error.message})`);
+    }
   } catch (error) {
     if (error.status === 404 || error.status === 410) {
       store.resetWorkflow();

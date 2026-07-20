@@ -59,7 +59,19 @@ def load_thread_references(path: str | Path = REFERENCE_PATH) -> tuple[dict[str,
     return tuple(references)
 
 
-def thread_reference_prompt_lines() -> list[str]:
+def thread_reference_prompt_lines(
+    reference_ids: tuple[str, ...] | list[str] | None = None,
+) -> list[str]:
+    references = load_thread_references()
+    if reference_ids is not None:
+        references_by_id = {
+            reference["id"]: reference for reference in references
+        }
+        references = tuple(
+            references_by_id[reference_id]
+            for reference_id in reference_ids
+            if reference_id in references_by_id
+        )
     return [
         (
             f"- [{reference['id']}] 첫 문장: {reference['opening_pattern']} "
@@ -67,5 +79,5 @@ def thread_reference_prompt_lines() -> list[str]:
             f"배치: {reference['layout']} 반응 요인: {reference['engagement_driver']} "
             f"주의: {reference['avoid']}"
         )
-        for reference in load_thread_references()
+        for reference in references
     ]

@@ -83,7 +83,7 @@ class ThreadsDraftPayload(BaseModel):
     facts: list[str] = Field(default_factory=list)
     codex_threads_prompt: str = ""
     custom_persona: str = Field(default="", max_length=300)
-    regenerate_persona_keys: list[str] = Field(default_factory=list, max_length=7)
+    regenerate_persona_keys: list[str] = Field(default_factory=list, max_length=5)
     memo: str = ""
 
     @field_validator("custom_persona", mode="before")
@@ -170,6 +170,22 @@ class MediaSelectionPayload(BaseModel):
         normalized = [asset_id.strip() for asset_id in value]
         if any(not asset_id for asset_id in normalized):
             raise ValueError("asset_ids must not contain empty values")
+        return normalized
+
+
+class ProductImageImportPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    image_urls: list[str] = Field(default_factory=list, max_length=3)
+
+    @field_validator("image_urls")
+    @classmethod
+    def normalize_image_urls(cls, value: list[str]) -> list[str]:
+        normalized: list[str] = []
+        for raw_url in value:
+            url = raw_url.strip()
+            if url and url not in normalized:
+                normalized.append(url)
         return normalized
 
 

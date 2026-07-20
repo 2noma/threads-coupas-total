@@ -12,19 +12,52 @@ from .thread_references import thread_reference_prompt_lines
 from .writer import DISCLOSURE
 
 DEFAULT_CODEX_MODEL = "gpt-5.6-terra"
-THREADS_COPY_MIN_CHARS = 30
-THREADS_COPY_MAX_CHARS = 100
-THREADS_COPY_MIN_SENTENCES = 1
-THREADS_COPY_MAX_SENTENCES = 3
+THREADS_COPY_MIN_CHARS = 150
+THREADS_COPY_MAX_CHARS = 220
+THREADS_COPY_MIN_SENTENCES = 3
+THREADS_COPY_MAX_SENTENCES = 5
 PERSONAS = (
-    ("result_proof", "결과가 보이는 순간"),
-    ("clever_use", "의외의 쓰임"),
-    ("visual_desire", "눈에 들어오는 디테일"),
-    ("emotional_reaction", "한마디 반응"),
-    ("relatable_problem", "현실 불편 공감"),
-    ("conversation", "질문과 의견"),
+    ("relatable_life", "생활 불편 공감"),
+    ("useful_discovery", "써먹는 발견"),
+    ("desire_reaction", "탐나는 한마디"),
+    ("situational_check", "상황별 구매 체크"),
 )
+PERSONA_REFERENCE_IDS = {
+    "relatable_life": (
+        "barapick9-da3oqkzkhjt",
+        "hongccu0623-da3crahewl",
+        "roropick-da5envij42u",
+    ),
+    "useful_discovery": (
+        "tovdecember-da31aiiggq",
+        "norajo9916-da4blsdifjs",
+        "kenshin720503-da5pqzbh5qb",
+        "modustar-da6lqcxkrfi",
+    ),
+    "desire_reaction": (
+        "mimi1727-da2shz2k1tu",
+        "unniepouch-da3psgk6vf",
+        "haduri099-da5frscmxkp",
+    ),
+    "situational_check": (
+        "hongccu0623-da3crahewl",
+        "tovdecember-da31aiiggq",
+        "kenshin720503-da5pqzbh5qb",
+    ),
+}
 THREAD_STYLE_DIRECTIONS = {
+    "relatable_life": (
+        "생활 불편 공감",
+        "출퇴근, 집안일, 차 안, 외출 준비처럼 상품과 자연스럽게 맞는 한국 생활 장면에서 은근히 반복되는 불편을 꺼내고 확인된 쓰임으로 이어가기.",
+    ),
+    "useful_discovery": (
+        "써먹는 발견",
+        "익숙한 물건의 의외의 사용법이나 눈에 보이는 결과를 친구에게 알려주듯 풀되, 짧은 발견 반응 뒤에 확인된 행동과 쓰임을 구체적으로 보여주기.",
+    ),
+    "desire_reaction": (
+        "탐나는 한마디",
+        "확인된 모양, 배치, 움직임이나 사용 장면에서 나올 법한 솔직한 반응으로 시작하고 왜 탐나는지 생활 장면 속 디테일로 이어가기.",
+    ),
     "result_proof": (
         "결과가 보이는 순간",
         "선택 미디어에 변화나 결과가 실제로 보이면 그 장면부터 쓰기. 화면 근거가 없으면 확인된 기능이 줄이는 구체적인 불편으로 안전하게 전환하기.",
@@ -48,6 +81,10 @@ THREAD_STYLE_DIRECTIONS = {
     "conversation": (
         "질문과 의견",
         "정답을 숨기는 낚시가 아니라 실제 사용 상황을 두고 사람들이 자기 경험이나 취향을 말할 수 있는 질문 또는 의견으로 끝내기.",
+    ),
+    "situational_check": (
+        "상황별 구매 체크",
+        "상품이 필요한 구체적인 상황을 먼저 짚고, 확인된 정보만으로 구매 전에 볼 항목을 번호 순서대로 안내하기.",
     ),
     "curiosity": (
         "호기심",
@@ -87,12 +124,16 @@ _PERSONA_FACT_INDEX = {
     key: index for index, (key, _label) in enumerate(PERSONAS)
 }
 _PERSONA_HOOK_ANGLES = {
+    "relatable_life": "한국 생활에서 은근히 반복되는 구체적인 불편으로 시작하기",
+    "useful_discovery": "바로 써먹을 수 있는 의외의 사용 순간으로 시작하기",
+    "desire_reaction": "확인된 디테일을 본 직후의 솔직한 반응으로 시작하기",
     "result_proof": "화면이나 상품 사실에서 확인되는 변화와 결과부터 보여주기",
     "clever_use": "예상 밖 사용 순간 하나를 바로 보여주기",
     "visual_desire": "눈으로 확인되는 모양·배치·움직임 하나를 집어내기",
     "emotional_reaction": "확인된 특징을 본 직후의 짧은 반응으로 시작하기",
     "relatable_problem": "매일 반복되는 불편한 순간으로 시작하기",
     "conversation": "실제 사용 상황에 대한 의견이나 질문을 남기기",
+    "situational_check": "상품이 필요한 구체적인 상황을 먼저 짚기",
     "curiosity": "의외의 쓰임 하나를 먼저 던지기",
     "relatable": "매일 반복되는 불편한 순간으로 시작하기",
     "problem_solution": "정리하거나 준비하는 과정의 마찰을 보여주기",
@@ -185,9 +226,28 @@ def _copy_grounding(product_facts: list[str], style: str) -> tuple[str, str]:
     return facts[index], angle
 
 
-def _reference_pattern_lines() -> list[str]:
-    lines = thread_reference_prompt_lines()
+def _reference_pattern_lines(style: str = "") -> list[str]:
+    reference_ids = PERSONA_REFERENCE_IDS.get(style)
+    lines = thread_reference_prompt_lines(reference_ids=reference_ids)
     return lines or ["- 등록된 참고 패턴 없음"]
+
+
+def _copy_format_rules(style: str) -> list[str]:
+    if style == "situational_check":
+        return [
+            "- 필요한 구체적인 상황을 먼저 한 문장으로 제시하기",
+            "- 확인된 상품 정보만 사용해 `1.`, `2.`, 필요하면 `3.` 형식으로 이어 쓰기",
+            "- 근거가 두 개면 항목도 두 개만 쓰고 억지로 늘리지 않기",
+            "- 용도, 핵심 기능, 크기·호환성·설치 조건처럼 구매 판단에 필요한 항목 고르기",
+            "- 상황 문장, 2~3개 번호 항목, 현실적인 판단 한 문장을 포함해 3~5문장, 공백과 문장부호를 포함한 150~220자로 완성하기",
+        ]
+    return [
+        "- bullet 목록 금지",
+        "- 구매 전 같은 표현 쓰지 마. '확인해보세요', '추천', '필요한 분', '비교해볼 만' 같은 문구도 쓰지 마",
+        "- 3~5개의 자연스러운 문장, 공백과 문장부호를 포함해 150~220자로 완성하기",
+        "- 반응이나 현실적인 상황 하나로 시작해 확인된 쓰임과 생활에서 달라지는 지점을 이어 붙이기",
+        "- 한 문구에 확인된 상품 특징은 1~2개만 쓰고, 같은 뜻을 반복해 글자 수를 채우지 않기",
+    ]
 
 
 def generate_codex_threads_post(
@@ -273,7 +333,12 @@ def generate_codex_threads_post(
             if not text:
                 raise CodexThreadsError("Codex did not return a Threads post")
 
-            normalized = _normalize_generated_post(text, product_url, product_name)
+            normalized = _normalize_generated_post(
+                text,
+                product_url,
+                product_name,
+                style=style,
+            )
             issues = _korean_review_style_issues(
                 normalized,
                 allow_first_person=allow_first_person,
@@ -296,6 +361,156 @@ def generate_codex_threads_post(
         raise CodexThreadsError("한국어 문체 검사를 완료하지 못했습니다")
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _copy_contract_issues(text: str, style: str) -> list[str]:
+    clean = text.strip()
+    issues: list[str] = []
+    if not THREADS_COPY_MIN_CHARS <= len(clean) <= THREADS_COPY_MAX_CHARS:
+        issues.append(
+            f"문구 길이는 {THREADS_COPY_MIN_CHARS}~{THREADS_COPY_MAX_CHARS}자여야 함"
+        )
+    if style == "situational_check":
+        lines = [line.strip() for line in clean.splitlines() if line.strip()]
+        numbered_count = sum(
+            bool(re.match(r"^[1-3]\.\s+", line)) for line in lines
+        )
+        sentence_count = len(lines)
+        if numbered_count not in {2, 3}:
+            issues.append("번호 항목은 2~3개여야 함")
+    else:
+        sentence_count = len(re.findall(r"[.!?…](?=\s|$)", clean))
+    if not THREADS_COPY_MIN_SENTENCES <= sentence_count <= THREADS_COPY_MAX_SENTENCES:
+        issues.append(
+            f"문장은 {THREADS_COPY_MIN_SENTENCES}~{THREADS_COPY_MAX_SENTENCES}개여야 함"
+        )
+    issues.extend(
+        _korean_review_style_issues(
+            clean,
+            allow_first_person=False,
+        )
+    )
+    return issues
+
+
+def generate_codex_threads_posts(
+    *,
+    product_name: str,
+    product_url: str,
+    persona_specs: list[dict[str, str]],
+    product_facts: list[str] | None = None,
+    memo: str = "",
+    persona: str = "",
+    prompt: str = "",
+    model: str = DEFAULT_CODEX_MODEL,
+    timeout: float = 120.0,
+) -> dict[str, str]:
+    if shutil.which("codex") is None:
+        raise CodexThreadsError("Codex CLI is not installed")
+    specs = [
+        {
+            "persona_key": str(spec.get("persona_key") or "").strip(),
+            "custom_instruction": str(spec.get("custom_instruction") or "").strip(),
+        }
+        for spec in persona_specs
+        if str(spec.get("persona_key") or "").strip()
+    ]
+    if not specs:
+        return {}
+
+    facts = "\n".join(
+        f"- {fact.strip()}" for fact in (product_facts or []) if fact.strip()
+    ) or "- 자동 수집된 상세 정보 없음"
+    persona_sections: list[str] = []
+    for spec in specs:
+        key = spec["persona_key"]
+        label, direction = _style_direction(key, spec["custom_instruction"])
+        reference_lines = _reference_pattern_lines(key)
+        persona_sections.extend(
+            [
+                f"[{key}] {label}",
+                f"- 방향: {direction}",
+                f"- 첫 문장: {_PERSONA_HOOK_ANGLES.get(key, _PERSONA_HOOK_ANGLES['custom'])}",
+                *_copy_format_rules(key),
+                "- 참고 Threads 구조:",
+                *reference_lines,
+                "",
+            ]
+        )
+    requested_keys = [spec["persona_key"] for spec in specs]
+    batch_prompt = "\n".join(
+        [
+            "아래 상품 근거로 요청한 페르소나 문구를 한 번에 작성해.",
+            "최종 답변에는 요청한 키와 완성된 본문만 담은 JSON 객체 하나를 출력해.",
+            "요청한 문구를 한 JSON 객체 안에서 만들고 설명이나 코드블록은 쓰지 마.",
+            f"요청 키: {json.dumps(requested_keys, ensure_ascii=False)}",
+            "각 문구는 서로 다른 첫 문장과 생활 장면을 사용해.",
+            "원문을 복사하지 말고 참고 Threads의 시작 방식, 전개, 말투와 줄바꿈만 참고해.",
+            "실제 한국 대화에서 쓰는 구체적인 단어와 자연스러운 해체 어미로 써.",
+            "입력에 없는 직접 사용, 지인 방문, 가족 반응, 가격, 재고, 효능을 만들지 마.",
+            "상품과 맞지 않는 가족·직장·육아 상황을 억지로 끼워 넣지 마.",
+            "상품명, 브랜드, 모델명, 링크, 해시태그는 본문에 쓰지 마.",
+            f"작성자 톤: {persona.strip() or '친근하고 생활 감각이 있는 한국어 Threads 작성자'}",
+            "",
+            "페르소나별 지시:",
+            *persona_sections,
+            "상품 정보:",
+            facts,
+            f"사용자 메모: {memo.strip() or '없음'}",
+            f"사용자 추가 요청: {prompt.strip() or '없음'}",
+        ]
+    )
+    temp_dir = Path(tempfile.mkdtemp(prefix="threads-batch-codex-"))
+    output_path = temp_dir / "threads-posts.json"
+    command = [
+        "codex",
+        "exec",
+        "--config",
+        "model_reasoning_effort=medium",
+        "--skip-git-repo-check",
+        "--ephemeral",
+        "--sandbox",
+        "read-only",
+        "--output-last-message",
+        str(output_path),
+    ]
+    if model.strip():
+        command.extend(["--model", model.strip()])
+    command.append("-")
+    try:
+        subprocess.run(
+            command,
+            input=batch_prompt,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=True,
+            cwd=str(temp_dir),
+        )
+        raw = output_path.read_text(encoding="utf-8").strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE)
+        payload = json.loads(raw)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or str(exc)).strip()
+        raise CodexThreadsError(detail or str(exc)) from exc
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        raise CodexThreadsError(f"페르소나 일괄 생성 결과를 읽지 못했습니다: {exc}") from exc
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+    if not isinstance(payload, dict):
+        raise CodexThreadsError("페르소나 일괄 생성 결과가 JSON 객체가 아닙니다")
+    expected_keys = set(requested_keys)
+    return {
+        key: _normalize_generated_post(
+            str(value),
+            product_url,
+            product_name,
+            style=key,
+        )
+        for key, value in payload.items()
+        if key in expected_keys and isinstance(value, str) and value.strip()
+    }
 
 
 def _build_codex_prompt(
@@ -345,13 +560,15 @@ def _build_codex_prompt(
             "- 정보를 일부러 숨기지 말고 불편이 생기는 순간과 쓰임을 바로 이어서 보여주기",
             "- 문장 연결과 인과관계를 우선하고, 억지 반전이나 말장난보다 자연스러운 공감을 살리기",
             "- 짧은 문장과 줄바꿈으로 모바일에서 편하게 읽히는 톤",
+            "- 번역투와 AI식 추상어를 피하고 실제 한국 대화에서 쓰는 구체적인 단어와 자연스러운 어미로 쓰기",
+            "- 상품과 맞지 않는 가족·직장·육아 상황을 억지로 끼워 넣지 않기",
             f"- 이번 출력 스타일: {style_label}",
             f"- {style_direction}",
             opening_direction,
             f"- 작성자 톤: {persona_line}",
             "",
             "사용자 요청으로 등록된 참고 Threads 패턴:",
-            *_reference_pattern_lines(),
+            *_reference_pattern_lines(style),
             "- 참고 패턴의 문장이나 표현을 복사하지 말고 첫 문장 유형, 정보 공개 순서, 말투와 리듬만 참고하기",
             "",
             "반드시 지킬 것:",
@@ -363,18 +580,14 @@ def _build_codex_prompt(
             media_rule,
             "- 검증된 상품 정보 중 한 가지인 아래 ‘이번 문구의 근거’를 반드시 본문 맥락에 반영하기",
             "- 다른 페르소나 문구와 같은 시작 문장이나 같은 사용 장면을 반복하지 않기",
-            "- bullet 목록 금지",
             "- 상품명은 본문에 직접 쓰지 마. 브랜드명, 모델명, 정확한 상품명 노출 금지",
             "- 브랜드·모델·정확한 상품명은 숨기되, 상품 카테고리와 실제 쓰임은 독자가 알 수 있게 쓰기",
             "- 후기 내용은 사실 주장처럼 쓰지 말고 분위기만 참고하기",
             first_person_rule,
             "- 가족의 반응을 지어내지 마",
             "- 설명문처럼 쓰지 마. 사양, 구성, 장점 나열 금지",
-            "- 구매 전 같은 표현 쓰지 마. '확인해보세요', '추천', '필요한 분', '비교해볼 만' 같은 문구도 쓰지 마",
             "- 억지 반전, 랜덤 비유, 과장된 결과를 만들지 마",
-            "- 1~3개의 짧은 문장, 공백과 문장부호를 포함해 30~100자로 완성하기",
-            "- 반응이나 현실적인 상황 하나로 시작해 확인된 쓰임 하나만 바로 붙이기",
-            "- 한 문구에 상품 특징은 하나만 쓰고, 글자 수를 채우기 위한 설명이나 결론은 덧붙이지 않기",
+            *_copy_format_rules(style),
             "- 모든 문장은 짧은 해체(반말 구어체)로 쓰고, ~요·~습니다·~세요 같은 높임말 종결은 쓰지 마",
             "- 각 줄은 자연스러운 한국어로 의미를 완결하기",
             "- 마지막 문장은 상품명을 밝히거나 댓글을 안내하지 말고, 앞의 생활 장면과 자연스럽게 이어서 끝내기",
@@ -417,8 +630,8 @@ def edit_codex_threads_post(
             "상품을 해설하지 말고 구체적인 불편이 생기는 순간과 쓰임이 바로 이어지게 써.",
             "사용자 메모에 없는 직접 사용 경험이나 가족 반응을 만들지 마.",
             "상품명, 브랜드, 모델명, 가격, 할인, 링크, 해시태그는 쓰지 마.",
-            "1~3개의 짧은 문장, 공백과 문장부호를 포함해 30~100자의 해체 구어체로 완성해.",
-            "반응이나 현실적인 상황 하나와 확인된 쓰임 하나만 남기고 나머지 설명은 삭제해.",
+            "3~5개의 자연스러운 문장, 공백과 문장부호를 포함해 150~220자의 해체 구어체로 완성해.",
+            "구체적인 생활 장면, 확인된 쓰임, 그 장면에서 달라지는 지점을 남기고 반복 설명은 삭제해.",
             "서로 밀접한 1~2문장을 한 문단으로 묶고, 새로운 상황·쓰임·결과로 넘어갈 때 빈 줄을 넣어 문단을 구분해.",
             "문장마다 기계적으로 줄바꿈하지 말고, 모바일 화면에서 의미 단위가 한눈에 읽히게 배치해.",
             "사용자 요청으로 등록된 참고 Threads 패턴은 원문을 복사하지 말고 구조와 리듬만 참고해.",
@@ -528,13 +741,14 @@ def edit_codex_threads_posts(
             "각 값은 완성된 Threads 본문 문자열이어야 해.",
             "직역투, 어색한 조사와 어미, 명사 나열, 설명체, 정형화된 관찰 결론을 자연스럽게 다시 써.",
             "상품을 해설하지 말고 구체적인 불편이 생기는 순간과 쓰임이 바로 이어지게 써.",
-            "각 본문은 1~3개의 짧은 문장과 30~100자의 해체 구어체로 완성해.",
-            "반응이나 현실적인 상황 하나와 확인된 쓰임 하나만 남기고 긴 설명은 삭제해.",
+            "각 본문은 3~5개의 자연스러운 문장과 150~220자의 해체 구어체로 완성해.",
+            "구체적인 생활 장면, 확인된 쓰임, 그 장면에서 달라지는 지점을 남기고 반복 설명은 삭제해.",
             "서로 밀접한 1~2문장을 한 문단으로 묶고 상황·쓰임·결과가 바뀌는 곳에는 빈 줄을 넣어.",
             "문장마다 기계적으로 줄바꿈하지 말고 모바일에서 의미 단위가 한눈에 읽히게 배치해.",
             "상품명, 브랜드, 모델명, 가격, 할인, 링크, 해시태그는 쓰지 마.",
             "사용자 메모에 없는 직접 사용 경험이나 가족 반응은 만들지 마.",
             "각 키의 첫 문장과 사용 장면이 서로 겹치지 않게 유지해.",
+            "situational_check 키는 상황 문장과 2~3개 번호 항목 구조를 그대로 유지해.",
             "",
             f"내부 참고용 상품명: {product_name.strip()}",
             "검증된 상품 정보:",
@@ -588,7 +802,12 @@ def edit_codex_threads_posts(
                 raise CodexThreadsError("한국어 일괄 편집 결과의 문구 키가 일치하지 않습니다")
 
             normalized = {
-                key: _normalize_generated_post(str(payload[key]), "", product_name)
+                key: _normalize_generated_post(
+                    str(payload[key]),
+                    "",
+                    product_name,
+                    style=key,
+                )
                 for key in clean_drafts
             }
             if any(not text for text in normalized.values()):
@@ -626,7 +845,13 @@ def edit_codex_threads_posts(
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def _normalize_generated_post(text: str, product_url: str, product_name: str = "") -> str:
+def _normalize_generated_post(
+    text: str,
+    product_url: str,
+    product_name: str = "",
+    *,
+    style: str = "",
+) -> str:
     clean_text = unicodedata.normalize("NFKC", text).strip().strip("`")
     clean_url = product_url.strip()
     clean_name = unicodedata.normalize("NFKC", product_name).strip()
@@ -655,7 +880,28 @@ def _normalize_generated_post(text: str, product_url: str, product_name: str = "
         for line in clean_text.splitlines()
         if not _should_drop_generated_line(line)
     )
+    if style == "situational_check":
+        return _limit_numbered_post(clean_text.strip())
     return _limit_generated_post(clean_text.strip())
+
+
+def _limit_numbered_post(text: str) -> str:
+    lines = [
+        _casualize_generated_post(re.sub(r"\s+", " ", line).strip())
+        for line in text.splitlines()
+        if line.strip()
+    ][:4]
+    compact = "\n".join(lines)
+    if len(compact) <= THREADS_COPY_MAX_CHARS:
+        return compact
+
+    while len(compact) > THREADS_COPY_MAX_CHARS and lines:
+        longest_index = max(range(len(lines)), key=lambda index: len(lines[index]))
+        if len(lines[longest_index]) <= 8:
+            break
+        lines[longest_index] = lines[longest_index][:-2].rstrip(" ,.;:!?…") + "…"
+        compact = "\n".join(lines)
+    return compact[:THREADS_COPY_MAX_CHARS].rstrip()
 
 
 def _limit_generated_post(text: str) -> str:

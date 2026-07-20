@@ -58,6 +58,7 @@ const JXA_SCRIPT = String.raw`function run(argv) {
     latest = tab.execute({ javascript: ${JSON.stringify(BROWSER_EXTRACTION_SCRIPT)} });
     let parsed;
     try { parsed = JSON.parse(latest); } catch (_) { parsed = { items: [] }; }
+    if (!parsed || typeof parsed !== 'object') continue;
     if (parsed.loginRequired) break;
     const count = Array.isArray(parsed.items) ? parsed.items.length : 0;
     stableRounds = count === previousCount ? stableRounds + 1 : 0;

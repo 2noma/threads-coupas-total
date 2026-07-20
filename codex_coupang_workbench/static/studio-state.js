@@ -20,6 +20,40 @@ export function redNoteInputQuery(state) {
   return redNoteSourceQuery(state);
 }
 
+export function productSummaryLinks(product) {
+  const productUrl = String(product?.product_url || '').trim();
+  const originalUrl = String(product?.original_url || '').trim();
+  const partnerUrl = String(product?.partner_url || '').trim();
+  return Object.freeze({
+    originalUrl: originalUrl || (partnerUrl ? '' : productUrl),
+    partnerUrl: partnerUrl || (originalUrl && productUrl !== originalUrl ? productUrl : ''),
+  });
+}
+
+export function productMediaImageUrls(values) {
+  const urls = [];
+  for (const rawValue of Array.isArray(values) ? values : []) {
+    const value = String(rawValue || '').trim();
+    try {
+      const parsed = new URL(value);
+      const hostname = parsed.hostname.toLowerCase().replace(/\.$/u, '');
+      const isCoupangCdn = hostname === 'coupangcdn.com' || hostname.endsWith('.coupangcdn.com');
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !isCoupangCdn) continue;
+    } catch {
+      continue;
+    }
+    if (!urls.includes(value)) urls.push(value);
+    if (urls.length === 3) break;
+  }
+  return urls;
+}
+
+export function redNoteSkipTarget(assets) {
+  return (Array.isArray(assets) ? assets : []).some((asset) => asset?.source === 'product')
+    ? 'media'
+    : 'copy';
+}
+
 export function deriveMediaSelection(assets, assetIds) {
   const assetsById = new Map((Array.isArray(assets) ? assets : []).map((asset) => [asset?.id, asset]));
   const uniqueIds = [...new Set(Array.isArray(assetIds) ? assetIds : [])];

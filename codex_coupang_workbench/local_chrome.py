@@ -50,7 +50,7 @@ CHROME_EXTRACT_SCRIPT = """
   )).slice(0, 30);
   const reviewBlocks = unique(reviewSelectors.flatMap(texts))
     .filter((text) => text.length > 80)
-    .slice(0, 4);
+    .slice(0, 12);
   return JSON.stringify({
     title: document.title || "",
     h1: document.querySelector("h1")?.textContent?.trim() || "",
@@ -88,6 +88,10 @@ on run argv
     try
       tell targetTab to execute javascript "(() => { const target = document.querySelector('[data-value=detail]'); if (target) { target.scrollIntoView({block: 'center'}); target.click(); } })()"
       delay 1.5
+    end try
+    try
+      tell targetTab to execute javascript "(() => { const clean = s => String(s || '').trim(); const labels = ['상품정보 더보기', '상품 정보 더보기', '상세정보 더보기', '상세 정보 더보기', '펼쳐보기']; const target = Array.from(document.querySelectorAll('button,a,[role=button]')).find(el => { const text = clean(el.innerText || el.textContent || el.getAttribute('aria-label')); const rect = el.getBoundingClientRect(); const style = getComputedStyle(el); return labels.some(label => text.includes(label)) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'; }); if (target) { target.scrollIntoView({block: 'center'}); target.click(); return true; } return false; })()"
+      delay 1.2
     end try
     repeat with i from 1 to 14
       tell targetTab to execute javascript "window.scrollBy(0, Math.floor(window.innerHeight * 0.85));"
@@ -293,6 +297,8 @@ def _context_from_payload(product_url: str, raw_payload: str) -> ProductContext:
         image_url=_normalize_url(_clean_text(payload.get("imageUrl"))),
         facts=_facts_from_payload(payload),
         detail_images=[_normalize_url(url) for url in _clean_list(payload.get("detailImages")) if _normalize_url(url)][:20],
+        detail_texts=_clean_list(payload.get("detailTexts"))[:8],
+        review_blocks=_clean_list(payload.get("reviewBlocks"))[:12],
     )
 
 
