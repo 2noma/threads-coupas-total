@@ -115,6 +115,7 @@ def create_threads_api_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
         text: str,
         comment_text: str,
         store: WorkbenchStore,
+        topic: str = "",
     ) -> dict[str, Any]:
         profile = store.get_threads_profile(profile_key, include_token=True)
         if profile is None:
@@ -122,11 +123,13 @@ def create_threads_api_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
         if not profile.get("is_connected"):
             raise HTTPException(status_code=400, detail="Threads profile is not connected")
         client = get_threads_client()
+        publish_kwargs = {"topic_tag": topic} if topic else {}
         try:
             published = client.publish_text(
                 threads_user_id=profile["threads_user_id"],
                 access_token=profile["access_token"],
                 text=text,
+                **publish_kwargs,
             )
         except ThreadsApiError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -206,6 +209,7 @@ def create_threads_api_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
     def remote_media_result(job: dict[str, Any]) -> dict[str, Any]:
         post_id = str(job.get("threads_post_id") or "").strip()
         reply_id = str(job.get("threads_reply_id") or "").strip()
+        comment_text = str(job.get("publish_locked_comment") or "").strip()
         return {
             "job": {
                 key: value
@@ -216,7 +220,7 @@ def create_threads_api_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
             "threads_post_id": post_id,
             "threads_reply_id": reply_id,
             "threads_permalink": str(job.get("threads_permalink") or "").strip(),
-            "partial": bool(post_id and not reply_id),
+            "partial": bool(post_id and comment_text and not reply_id),
         }
 
     def remote_media_publish_conflict(
@@ -613,6 +617,17 @@ def create_threads_api_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
                 )
                 raise remote_media_outcome_unknown(job_id, store)
             if stage == "main_published":
+                if not str(job.get("publish_locked_comment") or "").strip():
+                    checkpoint_remote_publish(
+                        job_id,
+                        "main_published",
+                        "published",
+                        store,
+                        lease_owner,
+                        lease_fence,
+                        status="THREADS_PUBLISHED",
+                    )
+                    continue
                 checkpoint_remote_publish(
                     job_id,
                     "main_published",
@@ -1095,6 +1110,7 @@ def create_threads_api_app(db_path: str | Path = DEFAULT_DB_PATH) -> FastAPI:
             text=payload.text,
             comment_text=payload.comment_text,
             store=store,
+            topic=payload.topic,
         )
 
     @app.post("/api/threads/remote-reply")

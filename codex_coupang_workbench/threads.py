@@ -98,11 +98,18 @@ class ThreadsApiClient:
             },
         )
 
-    def publish_text(self, threads_user_id: str, access_token: str, text: str) -> dict[str, Any]:
+    def publish_text(
+        self,
+        threads_user_id: str,
+        access_token: str,
+        text: str,
+        topic_tag: str = "",
+    ) -> dict[str, Any]:
         return self._publish_text_container(
             threads_user_id=threads_user_id,
             access_token=access_token,
             text=text,
+            topic_tag=topic_tag,
         )
 
     def publish_image(
@@ -316,6 +323,7 @@ class ThreadsApiClient:
         access_token: str,
         text: str,
         reply_to_id: str = "",
+        topic_tag: str = "",
     ) -> dict[str, Any]:
         data = {
             "media_type": "TEXT",
@@ -323,6 +331,8 @@ class ThreadsApiClient:
         }
         if reply_to_id.strip():
             data["reply_to_id"] = reply_to_id.strip()
+        if topic_tag.strip():
+            data["topic_tag"] = topic_tag.strip()
         return self._publish_container(
             threads_user_id=threads_user_id,
             access_token=access_token,

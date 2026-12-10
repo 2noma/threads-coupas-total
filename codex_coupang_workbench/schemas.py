@@ -255,12 +255,37 @@ class ThreadsPublishPayload(BaseModel):
     comment_text: str = ""
 
 
+def normalize_topic_tag(value: Any) -> str:
+    """Return a Threads topic tag without a leading '#', or '' when none is set.
+
+    Threads accepts 1-50 characters and rejects '.' and '&'
+    (https://developers.facebook.com/documentation/threads/posts).
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    tag = raw.lstrip("#").strip()
+    if not tag:
+        raise ValueError("topic must contain text after '#'")
+    if len(tag) > 50:
+        raise ValueError("topic must be 50 characters or fewer")
+    if "." in tag or "&" in tag:
+        raise ValueError("topic cannot contain '.' or '&'")
+    return tag
+
+
 class ThreadsRemotePublishPayload(BaseModel):
     profile_key: str = Field(min_length=1)
     product_url: str = Field(min_length=1)
     product_name: str = Field(min_length=1)
     text: str = Field(min_length=1)
     comment_text: str = ""
+    topic: str = ""
+
+    @field_validator("topic", mode="before")
+    @classmethod
+    def validate_topic(cls, value: Any) -> str:
+        return normalize_topic_tag(value)
 
 
 class ThreadsRemoteReplyPayload(BaseModel):
@@ -279,7 +304,7 @@ class ThreadsRemoteMediaPublishPayload(BaseModel):
     product_url: str = Field(min_length=1)
     product_name: str = Field(min_length=1)
     text: str = Field(min_length=1, max_length=500)
-    comment_text: str = Field(min_length=1, max_length=500)
+    comment_text: str = Field(default="", max_length=500)
     media_mode: Literal["video", "images", "mixed"]
     media_urls: list[HttpUrl] = Field(min_length=1, max_length=5)
 
